@@ -6,17 +6,19 @@ use App\Filament\Resources\Interactions\Pages\CreateInteraction;
 use App\Filament\Resources\Interactions\Pages\EditInteraction;
 use App\Filament\Resources\Interactions\Pages\ListInteractions;
 use App\Filament\Resources\Interactions\Pages\ViewInteraction;
+use App\Filament\Resources\Interactions\RelationManagers\EventsRelationManager;
 use App\Filament\Resources\Interactions\Schemas\InteractionForm;
 use App\Filament\Resources\Interactions\Tables\InteractionsTable;
 use App\Models\Interaction;
 use BackedEnum;
+use Filament\Infolists\Components\RepeatableEntry;
 use Filament\Infolists\Components\TextEntry;
 use Filament\Resources\Resource;
 use Filament\Schemas\Components\Section;
 use Filament\Schemas\Schema;
 use Filament\Support\Icons\Heroicon;
 use Filament\Tables\Table;
-use App\Filament\Resources\Interactions\RelationManagers\EventsRelationManager;
+
 class InteractionResource extends Resource
 {
     protected static ?string $model = Interaction::class;
@@ -27,6 +29,7 @@ class InteractionResource extends Resource
     {
         return InteractionForm::configure($schema);
     }
+
     protected static ?string $navigationLabel = 'Interacciones';
 
     protected static string|\UnitEnum|null $navigationGroup = 'CRM';
@@ -62,7 +65,7 @@ class InteractionResource extends Resource
                         TextEntry::make('status')
                             ->label('Estado')
                             ->badge()
-                            ->color(fn(string $state): string => match ($state) {
+                            ->color(fn (string $state): string => match ($state) {
                                 'nuevo' => 'gray',
                                 'contactado' => 'info',
                                 'vendido' => 'success',
@@ -83,7 +86,23 @@ class InteractionResource extends Resource
                     ])
                     ->columns(2),
 
-                Section::make('Cliente')
+                Section::make('Identidad original de la solicitud')
+                    ->visible(fn (Interaction $record): bool => $record->hasSubmittedIdentity())
+                    ->description('Datos enviados en el formulario, independientes de la ficha actual.')
+                    ->schema([
+                        TextEntry::make('submitted_first_name')->label('Nombre')->placeholder('No enviado'),
+                        TextEntry::make('submitted_last_name')->label('Apellidos')->placeholder('No enviado'),
+                        TextEntry::make('submitted_email')->label('Email')->placeholder('No enviado'),
+                        TextEntry::make('submitted_phone')->label('Teléfono')->placeholder('No enviado'),
+                        TextEntry::make('identity_differences')
+                            ->label('Diferencias respecto a la ficha actual')
+                            ->state(fn (Interaction $record): string => implode(', ', $record->submittedIdentityDifferences()))
+                            ->visible(fn (Interaction $record): bool => $record->submittedIdentityDifferences() !== [])
+                            ->helperText('La ficha del cliente no se modifica automáticamente.')
+                            ->badge()->color('warning')->columnSpanFull(),
+                    ])->columns(2),
+
+                Section::make('Ficha actual del cliente')
                     ->schema([
                         TextEntry::make('customer.first_name')
                             ->label('Nombre'),
@@ -100,7 +119,6 @@ class InteractionResource extends Resource
                     ])
                     ->columns(2),
 
-                
                 Section::make('Resumen del lead')
                     ->schema([
                         TextEntry::make('catalog_price')
@@ -127,11 +145,41 @@ class InteractionResource extends Resource
 
                 Section::make('Solicitud')
                     ->schema([
+                        TextEntry::make('booking_mode')
+                            ->label('Modalidad solicitada')
+                            ->placeholder('No registrada')
+                            ->formatStateUsing(fn (string $state): string => match ($state) {
+                                'request_only' => 'Solicitud sin fecha',
+                                'date_only' => 'Solicitud por fecha',
+                                'time_slots' => 'Solicitud con horario',
+                                default => $state,
+                            }),
+                        TextEntry::make('requested_date')
+                            ->label('Fecha originalmente solicitada')
+                            ->date('d/m/Y')->placeholder('No registrada'),
+                        TextEntry::make('requested_time')
+                            ->label('Hora originalmente solicitada')
+                            ->formatStateUsing(fn (string $state): string => substr($state, 0, 5))
+                            ->placeholder('No registrada'),
                         TextEntry::make('message')
                             ->label('Mensaje del cliente')
                             ->placeholder('Sin mensaje')
                             ->columnSpanFull(),
                     ])->columns(2),
+
+                Section::make('Campos originales del formulario')
+                    ->visible(fn (Interaction $record): bool => $record->originalCustomFieldsForDisplay() !== [])
+                    ->schema([
+                        RepeatableEntry::make('original_custom_fields')
+                            ->hiddenLabel()
+                            ->state(fn (Interaction $record): array => $record->originalCustomFieldsForDisplay())
+                            ->schema([
+                                TextEntry::make('label')->label('Campo'),
+                                TextEntry::make('value')->label('Respuesta')
+                                    ->formatStateUsing(fn (mixed $state): string => is_bool($state)
+                                        ? ($state ? 'Sí' : 'No') : (string) $state),
+                            ])->columns(2),
+                    ]),
 
                 Section::make('Cliente recurrente')
                     ->visible(function ($record): bool {

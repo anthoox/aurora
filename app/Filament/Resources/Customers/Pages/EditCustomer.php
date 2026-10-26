@@ -3,9 +3,10 @@
 namespace App\Filament\Resources\Customers\Pages;
 
 use App\Filament\Resources\Customers\CustomerResource;
-use Filament\Actions\DeleteAction;
-use Filament\Resources\Pages\EditRecord;
+use App\Services\CustomerManager;
 use Filament\Actions\ViewAction;
+use Filament\Resources\Pages\EditRecord;
+use Illuminate\Database\Eloquent\Model;
 
 class EditCustomer extends EditRecord
 {
@@ -14,10 +15,13 @@ class EditCustomer extends EditRecord
     protected function getHeaderActions(): array
     {
         return [
-            DeleteAction::make(),
             ViewAction::make(),
 
         ];
     }
 
+    protected function handleRecordUpdate(Model $record, array $data): Model
+    {
+        return app(CustomerManager::class)->updateManual($record, $data, actor: auth()->user());
+    }
 }

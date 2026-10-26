@@ -5,13 +5,17 @@ namespace App\Filament\Resources\Interactions\Pages;
 use App\Filament\Concerns\HandlesBookingValidation;
 use App\Filament\Resources\Bookings\BookingResource;
 use App\Filament\Resources\Interactions\InteractionResource;
+use App\Models\Booking;
 use App\Services\BookingScheduler;
 use Filament\Actions\Action;
 use Filament\Actions\EditAction;
 use Filament\Forms\Components\DatePicker;
 use Filament\Forms\Components\Select;
 use Filament\Forms\Components\Textarea;
+use Filament\Forms\Components\TimePicker;
 use Filament\Resources\Pages\ViewRecord;
+use Filament\Schemas\Components\Utilities\Get;
+use Illuminate\Support\Facades\Gate;
 
 class ViewInteraction extends ViewRecord
 {
@@ -75,45 +79,23 @@ class ViewInteraction extends ViewRecord
                 }),
 
             Action::make('createBooking')
+                ->authorize(fn (): bool => Gate::allows('createPendingBooking', $this->record))
                 ->label('Crear reserva')
                 ->icon('heroicon-o-calendar-days')
                 ->color('primary')
                 ->form([
                     DatePicker::make('booking_date')
-                        ->label('Fecha')
+                        ->label('Fecha propuesta o definitiva')
                         ->native(false)
-                        ->required()
-                        ->minDate(now()),
+                        ->live()
+                        ->required(fn (Get $get): bool => $get('status') === 'confirmada' || filled($get('start_time')))
+                        ->minDate(today()),
 
-                    Select::make('start_time')
-                        ->label('Hora inicio')
-                        ->options([
-                            '09:00' => '09:00',
-                            '09:30' => '09:30',
-                            '10:00' => '10:00',
-                            '10:30' => '10:30',
-                            '11:00' => '11:00',
-                            '11:30' => '11:30',
-                            '12:00' => '12:00',
-                            '12:30' => '12:30',
-                            '13:00' => '13:00',
-                            '13:30' => '13:30',
-                            '14:00' => '14:00',
-                            '14:30' => '14:30',
-                            '15:00' => '15:00',
-                            '15:30' => '15:30',
-                            '16:00' => '16:00',
-                            '16:30' => '16:30',
-                            '17:00' => '17:00',
-                            '17:30' => '17:30',
-                            '18:00' => '18:00',
-                            '18:30' => '18:30',
-                            '19:00' => '19:00',
-                            '19:30' => '19:30',
-                            '20:00' => '20:00',
-                        ])
-                        ->searchable()
-                        ->required(),
+                    TimePicker::make('start_time')
+                        ->label('Hora de inicio')
+                        ->seconds(false)
+                        ->live()
+                        ->required(fn (Get $get): bool => $get('status') === 'confirmada' || filled($get('booking_date'))),
 
                     Select::make('duration_minutes')
                         ->label('DuraciÃƒÂ³n')
@@ -128,17 +110,15 @@ class ViewInteraction extends ViewRecord
                             300 => '5 horas',
                         ])
                         ->default(60)
-                        ->required(),
+                        ->required(fn (Get $get): bool => $get('status') === 'confirmada' || filled($get('start_time'))),
 
                     Select::make('status')
                         ->label('Estado')
-                        ->options([
-                            'pendiente' => 'Pendiente',
-                            'confirmada' => 'Confirmada',
-                            'cancelada' => 'Cancelada',
-                            'realizada' => 'Realizada',
-                        ])
+                        ->options(fn (): array => Gate::allows('confirmBooking', Booking::class)
+                            ? ['pendiente' => 'Pendiente', 'confirmada' => 'Confirmada']
+                            : ['pendiente' => 'Pendiente'])
                         ->default('pendiente')
+                        ->live()
                         ->required(),
 
                     Textarea::make('notes')
@@ -153,7 +133,7 @@ class ViewInteraction extends ViewRecord
                 )
                 ->action(function (array $data): void {
                     $scheduler = app(BookingScheduler::class);
-                    $this->runBookingOperation(fn () => $scheduler->createFromInteraction($this->record, $scheduler->formData($data)));
+                    $this->runBookingOperation(fn () => $scheduler->createFromInteraction($this->record, $scheduler->formData($data), actor: auth()->user()));
 
                 }),
 

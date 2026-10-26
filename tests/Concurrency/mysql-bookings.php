@@ -6,14 +6,17 @@ use App\Models\Booking;
 use App\Models\Customer;
 use App\Models\Service;
 use App\Models\Source;
+use App\Models\User;
 use App\Services\BookingScheduler;
 use App\Services\GoogleCalendarService;
+use Database\Seeders\RolesSeeder;
 use Illuminate\Contracts\Console\Kernel;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\Artisan;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Validation\ValidationException;
+use Tests\Support\MySqlIsolation;
 
 require dirname(__DIR__, 2).'/vendor/autoload.php';
 $app = require dirname(__DIR__, 2).'/bootstrap/app.php';
@@ -41,6 +44,7 @@ $wait = function (string $file): void {
 };
 
 if ($worker) {
+    MySqlIsolation::verifyConcurrency($app, $database);
     [$script, $mode, $dbName, $directory, $index] = $argv;
     $input = json_decode(file_get_contents($directory.'/input.json'), true, flags: JSON_THROW_ON_ERROR);
     config(['bookings.source_availability_policies' => $input['policies']]);
@@ -73,7 +77,7 @@ if ($worker) {
             usleep(200000);
         }
         try {
-            $booking = app(BookingScheduler::class)->confirm(Booking::findOrFail($payload['booking_id']));
+            $booking = app(BookingScheduler::class)->confirm(Booking::findOrFail($payload['booking_id']), actor: User::findOrFail($input['actor_id']));
             $response = new JsonResponse(['data' => ['id' => $booking->id, 'status' => $booking->status]], 201);
         } catch (ValidationException $exception) {
             $response = new JsonResponse(['errors' => $exception->errors()], 422);
@@ -105,9 +109,12 @@ if ($worker) {
 $dsn = 'mysql:host='.$mysql['host'].';port='.$mysql['port'].';charset=utf8mb4';
 $admin = new PDO($dsn, $mysql['username'], $mysql['password'], [PDO::ATTR_ERRMODE => PDO::ERRMODE_EXCEPTION]);
 $admin->exec('CREATE DATABASE `'.$database.'` CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci');
+MySqlIsolation::verifyConcurrency($app, $database);
 echo 'Isolated database: '.$database.PHP_EOL;
 Artisan::call('migrate', ['--database' => 'mysql', '--force' => true]);
 echo Artisan::output();
+(new RolesSeeder)->run();
+$actor = User::factory()->create()->assignRole('manager');
 $metadata = DB::selectOne('SELECT VERSION() version, @@transaction_isolation isolation_level');
 $engines = DB::select("SELECT TABLE_NAME, ENGINE FROM information_schema.TABLES WHERE TABLE_SCHEMA = ? AND TABLE_NAME IN ('bookings','customers','services','sources')", [$database]);
 $root = sys_get_temp_dir().'/'.$database;
@@ -149,7 +156,7 @@ foreach ($scenarios as $scenario) {
                 $booking = Booking::withoutEvents(fn () => Booking::create([
                     'customer_id' => $customer->id, 'source_id' => $sources[$index]->id,
                     'service_id' => $service->id, 'booking_mode' => 'time_slots', 'status' => 'pendiente',
-                    'availability_policy' => 'non_blocking', 'requested_date' => $date,
+                    'availability_policy' => $round % 2 === 0 ? 'blocking' : 'non_blocking', 'requested_date' => $date,
                     'starts_at' => $date.' 09:00:00', 'ends_at' => $date.' 09:30:00',
                 ]));
                 $payload['operation'] = 'confirm';
@@ -157,7 +164,7 @@ foreach ($scenarios as $scenario) {
             }
             unset($payload);
         }
-        file_put_contents($directory.'/input.json', json_encode(['requests' => $requests,
+        file_put_contents($directory.'/input.json', json_encode(['requests' => $requests, 'actor_id' => $actor->id,
             'customer_barrier' => $scenario === 'new_customer',
             'delay_confirm' => $scenario === 'confirm_create' && $round % 2 === 1,
             'policies' => array_fill_keys(array_map(fn ($source) => $source->id, $sources), ['blocking', 'non_blocking'])]));
@@ -180,26 +187,29 @@ foreach ($scenarios as $scenario) {
         }
         $statuses = array_column($results, 'http');
         sort($statuses);
-        $expected = in_array($scenario, ['duplicate', 'blocking', 'confirm_confirm', 'confirm_create']) ? [201, 422] : [201, 201];
+        $expected = in_array($scenario, ['duplicate', 'confirm_confirm', 'confirm_create']) ? [201, 422] : [201, 201];
         $bookingCount = Booking::whereIn('service_id', [$service->id, $secondService->id])->count();
         $customerCount = Customer::whereIn('email', array_column($requests, 'email'))->count();
         $codes = array_map(fn ($result) => $result['body']['code'] ?? null, $results);
         $pass = $statuses === $expected && $bookingCount === count(array_filter($expected, fn ($status) => $status === 201))
-            && $customerCount === (in_array($scenario, ['duplicate', 'blocking', 'new_customer']) ? 1 : 2)
+            && $customerCount === (in_array($scenario, ['duplicate', 'new_customer']) ? 1 : 2)
             && ($scenario !== 'duplicate' || in_array('booking_already_exists', $codes))
-            && ($scenario !== 'blocking' || in_array('booking_slot_unavailable', $codes))
             && ($results[0]['connection_id'] ?? null) !== ($results[1]['connection_id'] ?? null);
         if (in_array($scenario, ['confirm_confirm', 'confirm_create'])) {
             $confirmed = Booking::where('service_id', $service->id)->where('status', 'confirmada')->count();
-            $provisional = Booking::where('service_id', $service->id)->where('status', 'pendiente')->where('availability_policy', 'blocking')->count();
-            $pass = $statuses === [201, 422] && $confirmed + $provisional === 1
-                && $results[0]['connection_id'] !== $results[1]['connection_id'];
+            $pass = $confirmed === 1
+                && ($results[0]['connection_id'] ?? null) !== ($results[1]['connection_id'] ?? null);
             if ($scenario === 'confirm_confirm') {
-                $pass = $pass && $bookingCount === 2 && $customerCount === 2
+                $pass = $pass && $statuses === [201, 422] && $bookingCount === 2 && $customerCount === 2
                     && Booking::where('service_id', $service->id)->where('status', 'pendiente')->count() === 1;
             } else {
-                $pass = $pass && $bookingCount === ($confirmed ? 1 : 2)
-                    && $customerCount === $bookingCount;
+                // API creation still rechecks availability. If it wins the lock, its
+                // pending proposal must not prevent the competing confirmation.
+                $pass = $pass && $results[0]['http'] === 201
+                    && in_array($results[1]['http'], [201, 422], true)
+                    && $bookingCount === ($results[1]['http'] === 201 ? 2 : 1)
+                    && $customerCount === $bookingCount
+                    && ($results[1]['http'] !== 422 || ($results[1]['body']['code'] ?? null) === 'booking_slot_unavailable');
             }
         }
         $entry = compact('scenario', 'round', 'pass', 'bookingCount', 'customerCount', 'results');

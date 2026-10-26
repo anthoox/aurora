@@ -63,6 +63,8 @@ class TimeSlotBookingTest extends TestCase
             ->postJson('/api/bookings', $payload)
             ->assertCreated();
 
+        Booking::withoutEvents(fn () => Booking::firstOrFail()->update(['status' => 'confirmada']));
+
         $this->withHeader('X-Aurora-Token', $source->api_token)
             ->postJson('/api/bookings', [
                 ...$payload,
@@ -75,6 +77,18 @@ class TimeSlotBookingTest extends TestCase
             ->assertJsonValidationErrors('booking_time');
 
         $this->assertSame(1, Booking::count());
+    }
+
+    public function test_pending_blocking_requests_share_a_slot_without_hiding_public_availability(): void
+    {
+        [$source, $service] = $this->bookableService();
+        $payload = $this->payload($service, '09:30');
+        $this->withHeader('X-Aurora-Token', $source->api_token)->postJson('/api/bookings', $payload)->assertCreated();
+        $this->postJson('/api/bookings', [...$payload, 'email' => 'segunda@example.com'])->assertCreated();
+        $this->getJson('/api/availability?service_id='.$service->id.'&date=2026-09-14')
+            ->assertOk()->assertJsonPath('data.slots.1', '09:30');
+        $this->postJson('/api/bookings', $payload)->assertUnprocessable()->assertJsonPath('code', 'booking_already_exists');
+        $this->assertSame(2, Booking::where('status', 'pendiente')->where('availability_policy', 'blocking')->count());
     }
 
     public function test_it_rejects_a_time_that_is_not_an_available_slot(): void

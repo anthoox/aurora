@@ -90,8 +90,8 @@ class SourceOpeningHoursConfiguratorTest extends TestCase
 
         $this->assertSame(45, $source->refresh()->slot_interval_minutes);
         $this->assertSame([
-            ['day_of_week' => 1, 'opens_at' => '11:00', 'closes_at' => '15:00'],
-            ['day_of_week' => 2, 'opens_at' => '10:00', 'closes_at' => '16:00'],
+            ['day_of_week' => 1, 'opens_at' => '11:00:00', 'closes_at' => '15:00:00'],
+            ['day_of_week' => 2, 'opens_at' => '10:00:00', 'closes_at' => '16:00:00'],
         ], $source->openingHours()
             ->orderBy('day_of_week')
             ->get(['day_of_week', 'opens_at', 'closes_at'])

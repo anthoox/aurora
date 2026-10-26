@@ -10,20 +10,22 @@ use App\Models\Customer;
 use App\Models\Interaction;
 use App\Models\Service;
 use App\Models\Source;
-use App\Models\User;
 use App\Services\BookingScheduler;
 use App\Services\GoogleCalendarService;
 use Filament\Facades\Filament;
-use Illuminate\Foundation\Testing\DatabaseMigrations;
+use Illuminate\Auth\Access\AuthorizationException;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Validation\ValidationException;
 use Livewire\Livewire;
 use Mockery;
+use Tests\Concerns\CreatesCrmUsers;
+use Tests\Concerns\RebuildsMySqlDatabase;
 use Tests\TestCase;
 
 class ManualBookingSafetyTest extends TestCase
 {
-    use DatabaseMigrations;
+    use CreatesCrmUsers;
+    use RebuildsMySqlDatabase;
 
     private Source $source;
 
@@ -64,7 +66,7 @@ class ManualBookingSafetyTest extends TestCase
             'availability_policy' => 'non_blocking', 'requested_date' => now()->addDays(2)->toDateString(),
             'starts_at' => now()->addDays(2)->startOfDay()->setTime(10, 0),
             'ends_at' => now()->addDays(2)->startOfDay()->setTime(10, 45),
-        ], $overrides))->fresh();
+        ], $overrides), actor: $this->bookingActor())->fresh();
     }
 
     private function rejects(callable $operation): void
@@ -82,7 +84,7 @@ class ManualBookingSafetyTest extends TestCase
         foreach ([30, 45, 90] as $minutes) {
             $start = now()->addDays($minutes)->setTime(10, 0);
             $booking = $this->request(['starts_at' => $start, 'ends_at' => $start->copy()->addMinutes($minutes), 'availability_policy' => 'blocking']);
-            $confirmed = $this->scheduler->confirm($booking)->fresh();
+            $confirmed = $this->scheduler->confirm($booking, actor: $this->bookingActor())->fresh();
             $this->assertSame('confirmada', $confirmed->status);
             $this->assertSame($minutes, (int) $confirmed->starts_at->diffInMinutes($confirmed->ends_at));
             $this->assertNotNull($confirmed->google_event_id);
@@ -93,10 +95,10 @@ class ManualBookingSafetyTest extends TestCase
     {
         $a = $this->request();
         $b = $this->request();
-        $this->scheduler->confirm($a);
+        $this->scheduler->confirm($a, actor: $this->bookingActor());
         $before = $b->fresh()->getAttributes();
         $events = $b->events()->count();
-        $this->rejects(fn () => $this->scheduler->confirm($b));
+        $this->rejects(fn () => $this->scheduler->confirm($b, actor: $this->bookingActor()));
         $this->assertSame($before, $b->fresh()->getAttributes());
         $this->assertSame($events, $b->events()->count());
     }
@@ -104,24 +106,58 @@ class ManualBookingSafetyTest extends TestCase
     public function test_pending_blocking_partial_overlap_and_contiguous_interval(): void
     {
         $a = $this->request(['availability_policy' => 'blocking']);
-        $this->rejects(fn () => $this->request([
+        $overlap = $this->request([
             'starts_at' => $a->starts_at->copy()->addMinutes(30), 'ends_at' => $a->ends_at->copy()->addMinutes(30),
-        ]));
+        ]);
+        $this->scheduler->confirm($a, actor: $this->bookingActor());
+        $this->rejects(fn () => $this->scheduler->confirm($overlap, actor: $this->bookingActor()));
         $b = $this->request(['starts_at' => $a->ends_at, 'ends_at' => $a->ends_at->copy()->addMinutes(30)]);
-        $this->assertSame('confirmada', $this->scheduler->confirm($b)->status);
+        $this->assertSame('confirmada', $this->scheduler->confirm($b, actor: $this->bookingActor())->status);
+    }
+
+    public function test_pending_proposals_can_be_created_and_edited_over_a_confirmation(): void
+    {
+        $confirmed = $this->scheduler->confirm($this->request(), actor: $this->bookingActor())->fresh();
+        foreach (['blocking', 'non_blocking'] as $policy) {
+            $proposal = $this->request(['availability_policy' => $policy]);
+            $this->assertSame('pendiente', $proposal->status);
+            $proposal = $this->scheduler->updateManual($proposal, [
+                'starts_at' => $confirmed->starts_at->copy()->addMinutes(15),
+                'ends_at' => $confirmed->ends_at->copy()->addMinutes(15),
+            ], actor: $this->bookingActor());
+            $this->rejects(fn () => $this->scheduler->confirm($proposal, actor: $this->bookingActor()));
+            $this->assertSame('pendiente', $proposal->fresh()->status);
+        }
+        $this->scheduler->updateManual($confirmed, ['status' => 'cancelada'], actor: $this->bookingActor());
+        $this->assertSame('cancelada', $confirmed->fresh()->status);
+        $this->assertSame(1, $confirmed->events()->where('type', 'status_changed')->where('new_value', 'cancelada')->count());
+        $this->assertSame('confirmada', $this->scheduler->confirm($proposal->fresh(), actor: $this->bookingActor())->status);
+    }
+
+    public function test_pending_proposals_keep_duplicate_and_schedule_coherence_checks(): void
+    {
+        $a = $this->request();
+        $this->rejects(fn () => $this->request(['customer_id' => $a->customer_id]));
+        $this->rejects(fn () => $this->request(['ends_at' => null]));
+        $this->rejects(fn () => $this->request(['starts_at' => null]));
+        $this->rejects(fn () => $this->request(['ends_at' => $a->starts_at]));
+        $this->rejects(fn () => $this->request(['ends_at' => $a->starts_at->copy()->subMinute()]));
+        $withoutSchedule = $this->request(['starts_at' => null, 'ends_at' => null]);
+        $this->assertNull($withoutSchedule->starts_at);
+        $this->rejects(fn () => $this->scheduler->confirm($withoutSchedule, actor: $this->bookingActor()));
     }
 
     public function test_reprogramming_and_service_change_rollback_on_conflict(): void
     {
-        $a = $this->scheduler->confirm($this->request())->fresh();
+        $a = $this->scheduler->confirm($this->request(), actor: $this->bookingActor())->fresh();
         $b = $this->request(['starts_at' => $a->ends_at, 'ends_at' => $a->ends_at->copy()->addMinutes(45)]);
         $before = $b->getAttributes();
-        $this->rejects(fn () => $this->scheduler->updateManual($b, ['starts_at' => $a->starts_at, 'ends_at' => $a->ends_at, 'status' => 'confirmada']));
+        $this->rejects(fn () => $this->scheduler->updateManual($b, ['starts_at' => $a->starts_at, 'ends_at' => $a->ends_at, 'status' => 'confirmada'], actor: $this->bookingActor()));
         $this->assertSame($before, $b->fresh()->getAttributes());
         $other = Service::create(['name' => 'Otro']);
         $this->source->services()->attach($other, ['is_active' => true]);
-        $c = $this->request(['service_id' => $other->id]);
-        $this->rejects(fn () => $this->scheduler->updateManual($c, ['service_id' => $this->service->id]));
+        $c = $this->scheduler->confirm($this->request(['service_id' => $other->id]), actor: $this->bookingActor())->fresh();
+        $this->rejects(fn () => $this->scheduler->updateManual($c, ['service_id' => $this->service->id], actor: $this->bookingActor()));
         $this->assertSame($other->id, $c->fresh()->service_id);
     }
 
@@ -129,10 +165,10 @@ class ManualBookingSafetyTest extends TestCase
     {
         $booking = $this->request(['booking_mode' => 'date_only', 'starts_at' => null, 'ends_at' => null]);
         $date = $booking->requested_date->toDateString();
-        $this->scheduler->updateManual($booking, ['notes' => 'Contactar']);
+        $this->scheduler->updateManual($booking, ['notes' => 'Contactar'], actor: $this->bookingActor());
         $booking = $booking->fresh();
         $this->assertNull($booking->starts_at);
-        $confirmed = $this->scheduler->scheduleAndConfirm($booking, now()->addDays(5)->setTime(14, 0), 90);
+        $confirmed = $this->scheduler->scheduleAndConfirm($booking, now()->addDays(5)->setTime(14, 0), 90, actor: $this->bookingActor());
         $this->assertSame($date, $confirmed->requested_date->toDateString());
         $this->assertSame(90, (int) $confirmed->starts_at->diffInMinutes($confirmed->ends_at));
     }
@@ -141,10 +177,10 @@ class ManualBookingSafetyTest extends TestCase
     {
         $a = $this->request(['booking_mode' => 'date_only', 'starts_at' => null, 'ends_at' => null]);
         $b = $this->request(['booking_mode' => 'date_only', 'starts_at' => null, 'ends_at' => null]);
-        $this->rejects(fn () => $this->scheduler->updateManual($b, ['customer_id' => $a->customer_id]));
+        $this->rejects(fn () => $this->request(['customer_id' => $a->customer_id, 'booking_mode' => 'date_only', 'starts_at' => null, 'ends_at' => null]));
         $slot = $this->request();
-        $this->scheduler->confirm($slot);
-        $this->rejects(fn () => $this->scheduler->updateManual($slot, ['status' => 'pendiente']));
+        $this->scheduler->confirm($slot, actor: $this->bookingActor());
+        $this->rejects(fn () => $this->scheduler->updateManual($slot, ['status' => 'pendiente'], actor: $this->bookingActor()));
         $this->assertSame('confirmada', $slot->fresh()->status);
     }
 
@@ -157,12 +193,12 @@ class ManualBookingSafetyTest extends TestCase
             return true;
         })->andReturn('committed-event');
         DB::beginTransaction();
-        $this->scheduler->confirm($a);
+        $this->scheduler->confirm($a, actor: $this->bookingActor());
         $this->assertNull($a->fresh()->google_event_id);
         DB::rollBack();
         $this->assertSame('pendiente', $a->fresh()->status);
         DB::beginTransaction();
-        $this->scheduler->confirm($a->fresh());
+        $this->scheduler->confirm($a->fresh(), actor: $this->bookingActor());
         $this->assertNull($a->fresh()->google_event_id);
         DB::commit();
         $this->assertSame('committed-event', $a->fresh()->google_event_id);
@@ -171,15 +207,20 @@ class ManualBookingSafetyTest extends TestCase
 
     public function test_calendar_update_cancel_and_deletion_guard(): void
     {
-        $booking = $this->scheduler->confirm($this->request())->fresh();
+        $booking = $this->scheduler->confirm($this->request(), actor: $this->bookingActor())->fresh();
         $this->calendar->shouldReceive('updateEventFromBooking')->once();
         $this->calendar->shouldReceive('deleteEvent')->once()->with('event-test');
-        $this->rejects(fn () => $this->scheduler->delete($booking));
+        try {
+            $this->scheduler->delete($booking, actor: $this->bookingActor());
+            $this->fail('Manual deletion must be denied');
+        } catch (AuthorizationException $exception) {
+            $this->assertSame('confirmada', $booking->fresh()->status);
+        }
         $this->rejects(fn () => $booking->delete());
-        $booking = $this->scheduler->updateManual($booking, ['notes' => 'Actualizada'])->fresh();
-        $this->scheduler->updateManual($booking, ['status' => 'cancelada']);
+        $booking = $this->scheduler->updateManual($booking, ['notes' => 'Actualizada'], actor: $this->bookingActor())->fresh();
+        $this->scheduler->updateManual($booking, ['status' => 'cancelada'], actor: $this->bookingActor());
         $this->assertNull($booking->fresh()->google_event_id);
-        $this->rejects(fn () => $this->scheduler->updateManual($booking->fresh(), ['status' => 'confirmada']));
+        $this->rejects(fn () => $this->scheduler->updateManual($booking->fresh(), ['status' => 'confirmada'], actor: $this->bookingActor()));
     }
 
     public function test_historical_null_service_is_preserved_but_cannot_be_confirmed(): void
@@ -187,8 +228,8 @@ class ManualBookingSafetyTest extends TestCase
         $booking = $this->request();
         Booking::withoutEvents(fn () => $booking->update(['service_id' => null]));
         $booking = $booking->fresh();
-        $this->scheduler->updateManual($booking, ['notes' => 'Histórica']);
-        $this->rejects(fn () => $this->scheduler->confirm($booking->fresh()));
+        $this->scheduler->updateManual($booking, ['notes' => 'Histórica'], actor: $this->bookingActor());
+        $this->rejects(fn () => $this->scheduler->confirm($booking->fresh(), actor: $this->bookingActor()));
         $this->assertNull($booking->fresh()->service_id);
     }
 
@@ -196,14 +237,14 @@ class ManualBookingSafetyTest extends TestCase
     {
         $customer = Customer::create(['first_name' => 'Lead', 'email' => 'lead@example.test']);
         $lead = Interaction::create(['customer_id' => $customer->id, 'source_id' => $this->source->id, 'service_id' => $this->service->id, 'status' => 'nuevo']);
-        $blocker = $this->request(['availability_policy' => 'blocking']);
+        $blocker = $this->scheduler->confirm($this->request(['availability_policy' => 'blocking']), actor: $this->bookingActor())->fresh();
         $data = ['starts_at' => $blocker->starts_at, 'ends_at' => $blocker->ends_at, 'status' => 'confirmada'];
-        $this->rejects(fn () => $this->scheduler->createFromInteraction($lead, $data));
+        $this->rejects(fn () => $this->scheduler->createFromInteraction($lead, $data, actor: $this->bookingActor()));
         $this->assertSame('nuevo', $lead->fresh()->status);
         $this->assertSame(0, $lead->bookings()->count());
         $data['starts_at'] = $blocker->ends_at;
         $data['ends_at'] = $blocker->ends_at->copy()->addMinutes(45);
-        $this->scheduler->createFromInteraction($lead, $data);
+        $this->scheduler->createFromInteraction($lead, $data, actor: $this->bookingActor());
         $this->assertSame('reservado', $lead->fresh()->status);
         $this->assertSame(1, $lead->bookings()->count());
     }
@@ -218,7 +259,7 @@ class ManualBookingSafetyTest extends TestCase
 
     private function employee(): void
     {
-        $this->actingAs(User::factory()->create());
+        $this->actingAs($this->createCrmUser('manager'));
         Filament::setCurrentPanel(Filament::getPanel('admin'));
     }
 
@@ -251,14 +292,8 @@ class ManualBookingSafetyTest extends TestCase
     public function test_filament_state_selector_cannot_confirm_an_overlap(): void
     {
         $this->employee();
-        $this->scheduler->confirm($this->request());
-        // Seed an existing non_blocking request; current creation correctly rejects the confirmed slot.
-        $b = Booking::withoutEvents(fn () => Booking::create([
-            'customer_id' => Customer::create(['first_name' => 'B', 'email' => 'b@example.test'])->id,
-            'source_id' => $this->source->id, 'service_id' => $this->service->id,
-            'booking_mode' => 'time_slots', 'availability_policy' => 'non_blocking', 'status' => 'pendiente',
-            'starts_at' => now()->addDays(2)->setTime(10, 0), 'ends_at' => now()->addDays(2)->setTime(10, 45),
-        ]));
+        $this->scheduler->confirm($this->request(), actor: $this->bookingActor());
+        $b = $this->request();
         Livewire::test(EditBooking::class, ['record' => $b->id])
             ->fillForm(['status' => 'confirmada'])->call('save')->assertNotified('No se pudo guardar la reserva');
         $this->assertSame('pendiente', $b->fresh()->status);
@@ -267,7 +302,7 @@ class ManualBookingSafetyTest extends TestCase
     public function test_calendar_failure_does_not_rollback_committed_booking(): void
     {
         $this->calendar->shouldReceive('createEventFromBooking')->once()->andThrow(new \RuntimeException('Calendar unavailable'));
-        $booking = $this->scheduler->confirm($this->request())->fresh();
+        $booking = $this->scheduler->confirm($this->request(), actor: $this->bookingActor())->fresh();
         $this->assertSame('confirmada', $booking->status);
         $this->assertNull($booking->google_event_id);
         $this->assertSame(2, $booking->events()->count());
@@ -275,7 +310,7 @@ class ManualBookingSafetyTest extends TestCase
 
     public function test_confirmed_reprogramming_and_service_change_preserve_requested_date(): void
     {
-        $booking = $this->scheduler->confirm($this->request())->fresh();
+        $booking = $this->scheduler->confirm($this->request(), actor: $this->bookingActor())->fresh();
         $requested = $booking->requested_date->toDateString();
         $other = Service::create(['name' => 'Otro']);
         $this->source->services()->attach($other, ['is_active' => true]);
@@ -283,7 +318,7 @@ class ManualBookingSafetyTest extends TestCase
         $start = now()->addDays(6)->setTime(12, 15);
         $updated = $this->scheduler->updateManual($booking, [
             'service_id' => $other->id, 'starts_at' => $start, 'ends_at' => $start->copy()->addMinutes(90),
-        ])->fresh();
+        ], actor: $this->bookingActor())->fresh();
         $this->assertSame($other->id, $updated->service_id);
         $this->assertSame($requested, $updated->requested_date->toDateString());
         $this->assertSame(90, (int) $updated->starts_at->diffInMinutes($updated->ends_at));
@@ -294,12 +329,14 @@ class ManualBookingSafetyTest extends TestCase
     public function test_request_only_requires_complete_schedule_and_terminal_bookings_are_locked(): void
     {
         $booking = $this->request(['booking_mode' => 'request_only', 'requested_date' => null, 'starts_at' => null, 'ends_at' => null]);
-        $this->rejects(fn () => $this->scheduler->confirm($booking));
+        $this->rejects(fn () => $this->scheduler->confirm($booking, actor: $this->bookingActor()));
         $this->assertSame('pendiente', $booking->fresh()->status);
-        $confirmed = $this->scheduler->scheduleAndConfirm($booking, now()->addDays(5)->setTime(14, 0), 30)->fresh();
+        $confirmed = $this->scheduler->scheduleAndConfirm($booking, now()->addDays(5)->setTime(14, 0), 30, actor: $this->bookingActor())->fresh();
         $this->assertNull($confirmed->requested_date);
-        $this->scheduler->updateManual($confirmed, ['status' => 'realizada']);
-        $this->rejects(fn () => $this->scheduler->updateManual($confirmed->fresh(), ['notes' => 'No permitido']));
+        $this->travelTo($confirmed->ends_at->copy()->addMinute());
+        $this->assertTrue($this->scheduler->completeIfFinished($confirmed));
+        $this->travelBack();
+        $this->rejects(fn () => $this->scheduler->updateManual($confirmed->fresh(), ['notes' => 'No permitido'], actor: $this->bookingActor()));
     }
 
     public function test_cross_source_confirmations_respect_same_service_and_other_services_are_independent(): void
@@ -308,13 +345,13 @@ class ManualBookingSafetyTest extends TestCase
         $otherSource->services()->attach($this->service, ['is_active' => true]);
         $a = $this->request();
         $b = $this->request(['source_id' => $otherSource->id]);
-        $this->scheduler->confirm($a);
-        $this->rejects(fn () => $this->scheduler->confirm($b));
+        $this->scheduler->confirm($a, actor: $this->bookingActor());
+        $this->rejects(fn () => $this->scheduler->confirm($b, actor: $this->bookingActor()));
         $otherService = Service::create(['name' => 'Independiente']);
         $otherSource->services()->attach($otherService, ['is_active' => true]);
         $this->assertSame('confirmada', $this->scheduler->updateManual($b->fresh(), [
             'service_id' => $otherService->id, 'status' => 'confirmada',
-        ])->status);
+        ], actor: $this->bookingActor())->status);
     }
 
     public function test_missing_calendar_credentials_throw_controlled_exception(): void
@@ -327,7 +364,7 @@ class ManualBookingSafetyTest extends TestCase
     public function test_filament_manual_creation_cannot_bypass_conflicts(): void
     {
         $this->employee();
-        $a = $this->scheduler->confirm($this->request())->fresh();
+        $a = $this->scheduler->confirm($this->request(), actor: $this->bookingActor())->fresh();
         $customer = Customer::create(['first_name' => 'Nuevo', 'email' => 'manual@example.test']);
         Livewire::test(CreateBooking::class)
             ->fillForm([
@@ -347,7 +384,7 @@ class ManualBookingSafetyTest extends TestCase
         $this->scheduler->createFromInteraction($lead, [
             'starts_at' => now()->addDays(4)->setTime(10, 0),
             'ends_at' => now()->addDays(4)->setTime(10, 45), 'status' => 'confirmada',
-        ]);
+        ], actor: $this->bookingActor());
         $this->assertSame('reservado', $lead->fresh()->status);
         DB::rollBack();
         $this->assertSame('nuevo', $lead->fresh()->status);

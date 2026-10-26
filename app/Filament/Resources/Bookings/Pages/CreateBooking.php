@@ -18,6 +18,6 @@ class CreateBooking extends CreateRecord
     {
         $scheduler = app(BookingScheduler::class);
 
-        return $this->runBookingOperation(fn () => $scheduler->createManual($scheduler->formData($data)));
+        return $this->runBookingOperation(fn () => $scheduler->createManual($scheduler->formData($data), actor: auth()->user()));
     }
 }

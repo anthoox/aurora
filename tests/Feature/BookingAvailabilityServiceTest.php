@@ -4,6 +4,7 @@ namespace Tests\Feature;
 
 use App\Models\Booking;
 use App\Models\Customer;
+use App\Models\Interaction;
 use App\Models\Service;
 use App\Models\Source;
 use App\Services\BookingAvailabilityService;
@@ -340,7 +341,7 @@ class BookingAvailabilityServiceTest extends TestCase
             CarbonImmutable::parse('2026-09-14'),
         );
 
-        $this->assertSame(['11:00'], $slots->map->format('H:i')->all());
+        $this->assertSame(['10:30', '11:00'], $slots->map->format('H:i')->all());
     }
 
     public function test_a_booking_ending_at_the_slot_start_does_not_block_it(): void
@@ -362,6 +363,35 @@ class BookingAvailabilityServiceTest extends TestCase
         );
 
         $this->assertSame(['09:00', '09:30'], $slots->map->format('H:i')->all());
+    }
+
+    public function test_only_confirmed_bookings_with_valid_schedules_remove_public_slots(): void
+    {
+        $source = $this->source();
+        $service = $this->serviceForSource($source, 30);
+        $source->openingHours()->create(['day_of_week' => 1, 'opens_at' => '09:00', 'closes_at' => '10:00']);
+        $date = CarbonImmutable::parse('2026-09-14');
+        $cases = [
+            ['pendiente', 'blocking', null, null, ['09:00', '09:30']],
+            ['pendiente', 'blocking', '09:00', '09:30', ['09:00', '09:30']],
+            ['pendiente', 'non_blocking', '09:00', '09:30', ['09:00', '09:30']],
+            ['cancelada', 'blocking', '09:00', '09:30', ['09:00', '09:30']],
+            ['realizada', 'blocking', '09:00', '09:30', ['09:00', '09:30']],
+            ['confirmada', 'blocking', '09:00', '09:30', ['09:30']],
+            ['confirmada', 'non_blocking', '09:00', '09:30', ['09:30']],
+            // Historical malformed records must not reserve availability.
+            ['confirmada', 'blocking', '09:00', null, ['09:00', '09:30']],
+            ['confirmada', 'blocking', '09:30', '09:00', ['09:00', '09:30']],
+        ];
+        foreach ($cases as [$status, $policy, $start, $end, $expected]) {
+            $booking = $this->booking($source, $status, $start ? "2026-09-14 $start" : null, $end ? "2026-09-14 $end" : null);
+            Booking::withoutEvents(fn () => $booking->update(['availability_policy' => $policy]));
+            $this->assertSame($expected, $this->service()->availableSlots($source, $service, $date)->map->format('H:i')->all(), "$status/$policy/$start/$end");
+            Booking::whereKey($booking->id)->delete();
+        }
+        $customer = Customer::firstOrFail();
+        Interaction::create(['customer_id' => $customer->id, 'source_id' => $source->id, 'service_id' => $service->id]);
+        $this->assertSame(['09:00', '09:30'], $this->service()->availableSlots($source, $service, $date)->map->format('H:i')->all());
     }
 
     private function formatted($intervals): array

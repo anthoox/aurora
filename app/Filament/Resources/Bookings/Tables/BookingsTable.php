@@ -5,7 +5,9 @@ namespace App\Filament\Resources\Bookings\Tables;
 use Filament\Actions\EditAction;
 use Filament\Actions\ViewAction;
 use Filament\Tables\Columns\TextColumn;
+use Filament\Tables\Filters\Filter;
 use Filament\Tables\Table;
+use Illuminate\Database\Eloquent\Builder;
 
 class BookingsTable
 {
@@ -105,7 +107,10 @@ class BookingsTable
                     ->toggleable(isToggledHiddenByDefault: true),
             ])
             ->filters([
-                //
+                Filter::make('pending_without_schedule')
+                    ->label('Pendientes sin horario')
+                    ->query(fn (Builder $query): Builder => $query->where('status', 'pendiente')
+                        ->whereNull('starts_at')->whereNull('ends_at')),
             ])
             ->recordActions([
                 ViewAction::make(),

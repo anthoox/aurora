@@ -16,7 +16,7 @@ class ContactMessageObserver
     {
         $admin = User::find(1);
 
-        if (!$admin) {
+        if (! $admin) {
             return;
         }
 
@@ -25,17 +25,17 @@ class ContactMessageObserver
                 ->title('Nuevo mensaje de contacto')
                 ->body(
                     'Consulta de: '
-                    . $contactMessage->first_name
-                    . ' ('
-                    . $contactMessage->email
-                    . ')'
+                    .$contactMessage->first_name
+                    .' ('
+                    .$contactMessage->email
+                    .')'
                 )
                 ->info()
                 ->icon('heroicon-o-envelope')
                 ->actions([
                     Action::make('view')
                         ->label('Ver contacto')
-                        ->url(fn() => ContactMessageResource::getUrl('view', [
+                        ->url(fn () => ContactMessageResource::getUrl('view', [
                             'record' => $contactMessage,
                         ]))
                         ->markAsRead(),
@@ -53,7 +53,7 @@ class ContactMessageObserver
 
             Log::info('Notificación de contacto guardada con éxito');
         } catch (\Exception $e) {
-            Log::error('Error en ContactMessageObserver: ' . $e->getMessage());
+            Log::error('Error en ContactMessageObserver', ['exception_type' => $e::class]);
         }
     }
 }

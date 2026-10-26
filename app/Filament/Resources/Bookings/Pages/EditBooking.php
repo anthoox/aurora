@@ -33,7 +33,7 @@ class EditBooking extends EditRecord
                 ->disabled(fn (): bool => (bool) $this->record->google_event_id)
                 ->tooltip('Cancela primero si existe un evento de Google Calendar.')
                 ->using(function (Model $record): bool {
-                    $this->runBookingOperation(fn () => app(BookingScheduler::class)->delete($record));
+                    $this->runBookingOperation(fn () => app(BookingScheduler::class)->delete($record, actor: auth()->user()));
 
                     return true;
                 }),
@@ -44,6 +44,6 @@ class EditBooking extends EditRecord
     {
         $scheduler = app(BookingScheduler::class);
 
-        return $this->runBookingOperation(fn () => $scheduler->updateManual($record, $scheduler->formData($data, $record)));
+        return $this->runBookingOperation(fn () => $scheduler->updateManual($record, $scheduler->formData($data, $record), actor: auth()->user()));
     }
 }

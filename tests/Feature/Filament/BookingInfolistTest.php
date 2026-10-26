@@ -9,7 +9,6 @@ use App\Models\Booking;
 use App\Models\Customer;
 use App\Models\Service;
 use App\Models\Source;
-use App\Models\User;
 use App\Services\BookingScheduler;
 use App\Services\GoogleCalendarService;
 use Filament\Actions\Concerns\InteractsWithActions;
@@ -19,17 +18,19 @@ use Filament\Infolists\Components\TextEntry;
 use Filament\Schemas\Concerns\InteractsWithSchemas;
 use Filament\Schemas\Contracts\HasSchemas;
 use Filament\Schemas\Schema;
-use Illuminate\Foundation\Testing\DatabaseMigrations;
 use Illuminate\Support\Facades\DB;
 use Livewire\Component;
 use Livewire\Livewire;
 use Mockery;
 use PHPUnit\Framework\Attributes\DataProvider;
+use Tests\Concerns\CreatesCrmUsers;
+use Tests\Concerns\RebuildsMySqlDatabase;
 use Tests\TestCase;
 
 class BookingInfolistTest extends TestCase
 {
-    use DatabaseMigrations;
+    use CreatesCrmUsers;
+    use RebuildsMySqlDatabase;
 
     protected function tearDown(): void
     {
@@ -53,7 +54,7 @@ class BookingInfolistTest extends TestCase
             'ends_at' => now()->addDays(2)->setTime(10, 45),
             'notes' => 'Notas originales', 'customer_message' => 'Mensaje original',
             ...$attributes,
-        ])->fresh();
+        ], actor: $this->bookingActor())->fresh();
     }
 
     private static function fields(): array
@@ -128,7 +129,7 @@ class BookingInfolistTest extends TestCase
     #[DataProvider('bookingModes')]
     public function test_filament_edit_confirm_and_cancel_preserve_custom_fields(string $mode): void
     {
-        $this->actingAs(User::factory()->create());
+        $this->actingAs($this->createCrmUser('manager'));
         Filament::setCurrentPanel(Filament::getPanel('admin'));
         $calendar = Mockery::mock(GoogleCalendarService::class);
         $calendar->shouldReceive('createEventFromBooking')->once()->andReturn('event-test');
@@ -164,7 +165,7 @@ class BookingInfolistTest extends TestCase
         $this->assertSame('cancelada', $record->fresh()->status);
         $this->assertNull($record->fresh()->google_event_id);
         $this->assertSame($originalJson, $record->fresh()->getRawOriginal('custom_fields'));
-        $this->assertSame(self::fields(), $record->fresh()->custom_fields);
+        $this->assertJsonDataSame(self::fields(), $record->fresh()->custom_fields);
     }
 
     public static function bookingModes(): iterable

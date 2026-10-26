@@ -6,22 +6,25 @@ use App\Filament\Resources\Customers\Pages\CreateCustomer;
 use App\Filament\Resources\Customers\Pages\EditCustomer;
 use App\Filament\Resources\Customers\Pages\ListCustomers;
 use App\Filament\Resources\Customers\Pages\ViewCustomer;
+use App\Filament\Resources\Customers\RelationManagers\BookingHistoryRelationManager;
+use App\Filament\Resources\Customers\RelationManagers\BookingsRelationManager;
+use App\Filament\Resources\Customers\RelationManagers\InteractionsRelationManager;
 use App\Filament\Resources\Customers\Schemas\CustomerForm;
 use App\Filament\Resources\Customers\Tables\CustomersTable;
 use App\Models\Customer;
+use App\Services\CustomerManager;
 use BackedEnum;
-use Filament\Resources\Resource;
-use Filament\Schemas\Schema;
-use Filament\Support\Icons\Heroicon;
-use Filament\Tables\Table;
 use Filament\Actions\Action;
 use Filament\Forms\Components\Textarea;
 use Filament\Infolists\Components\TextEntry;
-use Filament\Schemas\Components\Section;
-use App\Filament\Resources\Customers\RelationManagers\BookingsRelationManager;
-use App\Filament\Resources\Customers\RelationManagers\InteractionsRelationManager;
-use App\Filament\Resources\Customers\RelationManagers\BookingHistoryRelationManager;
+use Filament\Resources\Resource;
 use Filament\Schemas\Components\Grid;
+use Filament\Schemas\Components\Section;
+use Filament\Schemas\Schema;
+use Filament\Support\Icons\Heroicon;
+use Filament\Tables\Table;
+use Illuminate\Support\Facades\Gate;
+
 class CustomerResource extends Resource
 {
     protected static ?string $model = Customer::class;
@@ -115,19 +118,19 @@ class CustomerResource extends Resource
                                     ->schema([
                                         TextEntry::make('total_leads')
                                             ->label('Leads')
-                                            ->state(fn($record) => $record->interactions()->count())
+                                            ->state(fn ($record) => $record->interactions()->count())
                                             ->badge()
                                             ->color('info'),
 
                                         TextEntry::make('total_bookings')
                                             ->label('Reservas')
-                                            ->state(fn($record) => $record->bookings()->count())
+                                            ->state(fn ($record) => $record->bookings()->count())
                                             ->badge()
                                             ->color('primary'),
 
                                         TextEntry::make('completed_bookings')
                                             ->label('Realizadas')
-                                            ->state(fn($record) => $record->bookings()
+                                            ->state(fn ($record) => $record->bookings()
                                                 ->where('status', 'realizada')
                                                 ->count())
                                             ->badge()
@@ -135,7 +138,7 @@ class CustomerResource extends Resource
 
                                         TextEntry::make('cancelled_bookings')
                                             ->label('Canceladas')
-                                            ->state(fn($record) => $record->bookings()
+                                            ->state(fn ($record) => $record->bookings()
                                                 ->where('status', 'cancelada')
                                                 ->count())
                                             ->badge()
@@ -143,8 +146,10 @@ class CustomerResource extends Resource
                                     ])
                                     ->columns(4),
                                 Section::make('Notas internas')
+                                    ->key('customer_notes')
                                     ->headerActions([
                                         Action::make('editNotes')
+                                            ->authorize(fn (Customer $record): bool => Gate::allows('updateCustomer', $record))
                                             ->label('Editar notas')
                                             ->icon('heroicon-o-pencil-square')
                                             ->modalHeading('Editar notas internas')
@@ -152,13 +157,11 @@ class CustomerResource extends Resource
                                                 Textarea::make('internal_notes')
                                                     ->label('Notas internas')
                                                     ->rows(8)
-                                                    ->default(fn($record) => $record->internal_notes)
+                                                    ->default(fn ($record) => $record->internal_notes)
                                                     ->columnSpanFull(),
                                             ])
                                             ->action(function (array $data, $record): void {
-                                                $record->update([
-                                                    'internal_notes' => $data['internal_notes'],
-                                                ]);
+                                                app(CustomerManager::class)->updateManual($record, $data, actor: auth()->user());
                                             }),
                                     ])
                                     ->schema([
@@ -167,12 +170,9 @@ class CustomerResource extends Resource
                                             ->placeholder('Sin notas internas')
                                             ->columnSpanFull(),
                                     ]),
-                                
+
                             ]),
                     ]),
             ]);
     }
-
-    
-
 }

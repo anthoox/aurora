@@ -23,7 +23,7 @@ class BookingAvailabilityService
 
         if ($conflict) {
             throw ValidationException::withMessages([
-                'booking' => 'No se puede guardar la reserva: el servicio tiene una reserva confirmada o un bloqueo provisional que se solapa con este horario.',
+                'booking' => 'No se puede guardar la reserva: el servicio tiene una reserva confirmada que se solapa con este horario.',
             ]);
         }
     }
@@ -32,13 +32,8 @@ class BookingAvailabilityService
     {
         return Booking::query()->where('service_id', $serviceId)
             ->whereNotNull('starts_at')->whereNotNull('ends_at')
-            ->where(function ($query): void {
-                $query->where('status', 'confirmada')
-                    ->orWhere(function ($query): void {
-                        $query->where('status', 'pendiente')->where('booking_mode', 'time_slots')
-                            ->where('availability_policy', 'blocking');
-                    });
-            });
+            ->whereColumn('ends_at', '>', 'starts_at')
+            ->whereIn('status', Booking::AVAILABILITY_BLOCKING_STATUSES);
     }
 
     /**

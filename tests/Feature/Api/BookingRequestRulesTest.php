@@ -101,6 +101,8 @@ class BookingRequestRulesTest extends TestCase
         $this->withHeader('X-Aurora-Token', 'main')->getJson('/api/availability?service_id='.$this->service->id.'&date=2026-09-14')
             ->assertOk()->assertJsonPath('data.slots.0', '09:00');
         $this->submit(['email' => 'blocking@example.com', 'availability_policy' => 'blocking'])->assertCreated();
+        $this->submit(['email' => 'another@example.com'])->assertCreated();
+        Booking::withoutEvents(fn () => Booking::firstOrFail()->update(['status' => 'confirmada']));
         $this->submit(['email' => 'third@example.com', 'availability_policy' => 'non_blocking'])
             ->assertUnprocessable()->assertJsonPath('code', 'booking_slot_unavailable');
     }
@@ -110,6 +112,7 @@ class BookingRequestRulesTest extends TestCase
         $other = $this->source('other');
         $this->submit()->assertCreated();
         $this->submit([], $other)->assertUnprocessable()->assertJsonPath('code', 'booking_already_exists');
+        Booking::withoutEvents(fn () => Booking::firstOrFail()->update(['status' => 'confirmada']));
         $this->submit(['email' => 'other@example.com'], $other)->assertUnprocessable()->assertJsonPath('code', 'booking_slot_unavailable');
         $second = Service::create(['name' => 'Otro']);
         $this->source->services()->attach($second, ['is_active' => true, 'duration_minutes' => 30]);

@@ -83,7 +83,7 @@ class BookingCustomFieldsTest extends TestCase
                 'service_id' => $this->service->id,
             ],
         ]);
-        $this->assertSame($expected, $booking->custom_fields);
+        $this->assertJsonDataSame($expected, $booking->custom_fields);
         $this->assertSame('Consulta original', $booking->customer_message);
         $this->assertSame('blocking', $booking->availability_policy);
         $this->assertSame($this->source->id, $booking->source_id);
@@ -147,7 +147,7 @@ class BookingCustomFieldsTest extends TestCase
             ])->assertCreated();
             $booking = Booking::findOrFail($response->json('data.id'));
             $this->assertSame($customer->id, $booking->customer_id);
-            $this->assertSame($fields, $booking->custom_fields);
+            $this->assertJsonDataSame($fields, $booking->custom_fields);
             $this->assertSame($original, $customer->fresh()->getRawOriginal());
         }
 
@@ -171,15 +171,16 @@ class BookingCustomFieldsTest extends TestCase
         $this->submit(['custom_fields' => $first])->assertCreated();
         $this->submit(['custom_fields' => self::fields('Segunda')])
             ->assertUnprocessable()->assertJsonPath('code', 'booking_already_exists');
+        Booking::withoutEvents(fn () => Booking::firstOrFail()->update(['status' => 'confirmada']));
         $this->submit(['email' => 'other@example.com', 'custom_fields' => self::fields('Otra')])
             ->assertUnprocessable()->assertJsonPath('code', 'booking_slot_unavailable');
         $this->assertDatabaseCount('bookings', 1);
         $this->assertDatabaseCount('customers', 1);
-        $this->assertSame($first, Booking::firstOrFail()->custom_fields);
+        $this->assertJsonDataSame($first, Booking::firstOrFail()->custom_fields);
 
         $response = $this->submit(['booking_time' => '09:30', 'custom_fields' => self::fields('Segunda')])
             ->assertCreated();
-        $this->assertSame(self::fields('Segunda'), Booking::findOrFail($response->json('data.id'))->custom_fields);
+        $this->assertJsonDataSame(self::fields('Segunda'), Booking::findOrFail($response->json('data.id'))->custom_fields);
     }
 
     public function test_date_only_duplicates_still_ignore_custom_answers(): void
@@ -188,6 +189,6 @@ class BookingCustomFieldsTest extends TestCase
         $this->submit(['booking_mode' => 'date_only', 'custom_fields' => self::fields('Segunda')])
             ->assertUnprocessable()->assertJsonPath('code', 'booking_already_exists');
         $this->assertDatabaseCount('bookings', 1);
-        $this->assertSame(self::fields('Primera'), Booking::firstOrFail()->custom_fields);
+        $this->assertJsonDataSame(self::fields('Primera'), Booking::firstOrFail()->custom_fields);
     }
 }

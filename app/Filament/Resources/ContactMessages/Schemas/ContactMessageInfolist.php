@@ -2,6 +2,7 @@
 
 namespace App\Filament\Resources\ContactMessages\Schemas;
 
+use App\Filament\Resources\Interactions\InteractionResource;
 use App\Models\ContactMessage;
 use Filament\Infolists\Components\RepeatableEntry;
 use Filament\Infolists\Components\TextEntry;
@@ -70,6 +71,13 @@ class ContactMessageInfolist
                             ->label('Convertido el')
                             ->dateTime('d/m/Y H:i')
                             ->placeholder('No convertido'),
+
+                        TextEntry::make('interaction_id')
+                            ->label('Interaccion creada')
+                            ->visible(fn (ContactMessage $record): bool => $record->isConverted())
+                            ->placeholder('Conversion historica sin vinculo')
+                            ->url(fn (ContactMessage $record): ?string => $record->interaction_id
+                                ? InteractionResource::getUrl('view', ['record' => $record->interaction_id]) : null),
                     ])
                     ->columns(3),
 

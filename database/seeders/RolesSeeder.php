@@ -2,8 +2,10 @@
 
 namespace Database\Seeders;
 
-use App\Models\User;
+use App\Support\CrmPermissions;
 use Illuminate\Database\Seeder;
+use Illuminate\Support\Facades\DB;
+use Spatie\Permission\Models\Permission;
 use Spatie\Permission\Models\Role;
 use Spatie\Permission\PermissionRegistrar;
 
@@ -11,29 +13,22 @@ class RolesSeeder extends Seeder
 {
     public function run(): void
     {
-        // Limpiar la caché de roles y permisos antes de sembrar.
         app(PermissionRegistrar::class)->forgetCachedPermissions();
-
-        Role::firstOrCreate([
-            'name' => 'admin',
-            'guard_name' => 'web',
-        ]);
-
-        Role::firstOrCreate([
-            'name' => 'manager',
-            'guard_name' => 'web',
-        ]);
-
-        Role::firstOrCreate([
-            'name' => 'operator',
-            'guard_name' => 'web',
-        ]);
-
-        // El primer usuario existente será el administrador inicial.
-        $admin = User::find(1);
-
-        if ($admin) {
-            $admin->syncRoles(['admin']);
-        }
+        DB::transaction(function (): void {
+            foreach (CrmPermissions::all() as $permission) {
+                Permission::firstOrCreate(['name' => $permission, 'guard_name' => 'web']);
+            }
+            foreach (CrmPermissions::ROLES as $name) {
+                $role = Role::firstOrCreate(['name' => $name, 'guard_name' => 'web']);
+                $granted = CrmPermissions::forRole($name);
+                // Reconcile only permissions owned by this catalog; preserve unrelated grants.
+                foreach (array_diff(CrmPermissions::all(), $granted) as $permission) {
+                    $role->revokePermissionTo($permission);
+                }
+                $role->givePermissionTo($granted);
+            }
+        });
+        app(PermissionRegistrar::class)->forgetCachedPermissions();
+        // User-role assignments are deliberately never changed here.
     }
 }

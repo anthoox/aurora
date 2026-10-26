@@ -5,10 +5,11 @@ namespace App\Filament\Widgets;
 use App\Filament\Resources\Bookings\BookingResource;
 use App\Models\Booking;
 use Guava\Calendar\Filament\CalendarWidget;
-use Illuminate\Support\HtmlString;
+use Guava\Calendar\ValueObjects\CalendarEvent;
 use Guava\Calendar\ValueObjects\FetchInfo;
 use Illuminate\Support\Collection;
-use Guava\Calendar\ValueObjects\CalendarEvent;
+use Illuminate\Support\HtmlString;
+
 class BookingsCalendar extends CalendarWidget
 {
     protected static ?int $sort = 2;
@@ -20,14 +21,21 @@ class BookingsCalendar extends CalendarWidget
     public function getEvents(FetchInfo $info): Collection|array
     {
         return Booking::query()
-            ->whereNotNull('starts_at')
+            ->whereNotNull('starts_at')->whereNotNull('ends_at')
+            ->whereColumn('ends_at', '>', 'starts_at')
             ->whereIn('status', ['pendiente', 'confirmada', 'realizada'])
             ->get()
             ->map(function (Booking $booking) {
                 return CalendarEvent::make($booking)
                     ->title($this->getEventTitle($booking))
                     ->start($booking->starts_at)
-                    ->end($booking->ends_at ?? $booking->starts_at->copy()->addHour())
+                    ->end($booking->ends_at)
+                    ->backgroundColor(match ($booking->status) {
+                        'pendiente' => '#f59e0b',
+                        'confirmada' => '#16a34a',
+                        default => '#2563eb',
+                    })
+                    ->textColor('#111827')
                     ->url(BookingResource::getUrl('view', ['record' => $booking]));
             });
     }
@@ -37,6 +45,12 @@ class BookingsCalendar extends CalendarWidget
         $service = $booking->service?->name ?? 'Reserva';
         $customer = $booking->customer?->first_name ?? 'Cliente';
 
-        return "{$service} - {$customer}";
+        $status = match ($booking->status) {
+            'pendiente' => 'Propuesta pendiente (no bloquea)',
+            'confirmada' => 'Confirmada',
+            default => 'Realizada',
+        };
+
+        return "{$status} - {$service} - {$customer}";
     }
 }

@@ -2,6 +2,7 @@
 
 namespace App\Filament\Resources\Bookings\Schemas;
 
+use App\Models\Booking;
 use App\Models\Service;
 use Filament\Forms\Components\DatePicker;
 use Filament\Forms\Components\Select;
@@ -10,6 +11,7 @@ use Filament\Forms\Components\TextInput;
 use Filament\Forms\Components\TimePicker;
 use Filament\Schemas\Components\Section;
 use Filament\Schemas\Schema;
+use Illuminate\Support\Facades\Gate;
 
 class BookingForm
 {
@@ -22,6 +24,8 @@ class BookingForm
                         Select::make('customer_id')
                             ->label('Cliente')
                             ->relationship('customer', 'email')
+                            ->disabled(fn (string $operation): bool => $operation !== 'create')
+                            ->dehydrated(fn (string $operation): bool => $operation === 'create')
                             ->searchable()
                             ->preload()
                             ->required(),
@@ -32,8 +36,7 @@ class BookingForm
                             ->searchable()
                             ->preload()
                             ->visible(fn ($record) => filled($record?->interaction_id))
-                            ->disabled()
-                            ->dehydrated(),
+                            ->disabled(),
 
                         Select::make('source_id')
                             ->label('Origen')
@@ -141,12 +144,19 @@ class BookingForm
 
                         Select::make('status')
                             ->label('Estado')
-                            ->options([
-                                'pendiente' => 'Pendiente',
-                                'confirmada' => 'Confirmada',
-                                'cancelada' => 'Cancelada',
-                                'realizada' => 'Realizada',
-                            ])
+                            ->options(function (?Booking $record, string $operation): array {
+                                $options = $operation === 'create' || ! $record
+                                    ? ['pendiente' => 'Pendiente']
+                                    : [$record->status => ucfirst($record->status)];
+                                if ((! $record || $record->status === 'pendiente') && Gate::allows('confirmBooking', $record ?? Booking::class)) {
+                                    $options['confirmada'] = 'Confirmada';
+                                }
+                                if ($operation !== 'create' && $record && Gate::allows('cancelBooking', $record)) {
+                                    $options['cancelada'] = 'Cancelada';
+                                }
+
+                                return $options;
+                            })
                             ->default('pendiente')
                             ->required(),
                     ])

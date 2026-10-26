@@ -9,10 +9,12 @@ use App\Models\Source;
 use App\Services\BookingScheduler;
 use Illuminate\Foundation\Testing\RefreshDatabase;
 use Illuminate\Validation\ValidationException;
+use Tests\Concerns\CreatesCrmUsers;
 use Tests\TestCase;
 
 class BookingSchedulingTest extends TestCase
 {
+    use CreatesCrmUsers;
     use RefreshDatabase;
 
     public function test_a_request_only_booking_can_be_scheduled_and_confirmed(): void
@@ -21,7 +23,7 @@ class BookingSchedulingTest extends TestCase
         $booking->update(['booking_mode' => 'request_only', 'requested_date' => null]);
         $startsAt = now()->addDays(2)->setTime(17, 30);
 
-        app(BookingScheduler::class)->scheduleAndConfirm($booking, $startsAt, 45);
+        app(BookingScheduler::class)->scheduleAndConfirm($booking, $startsAt, 45, actor: $this->bookingActor());
 
         $booking->refresh();
         $this->assertSame('request_only', $booking->booking_mode);
@@ -46,7 +48,7 @@ class BookingSchedulingTest extends TestCase
         $booking = $this->dateOnlyBooking();
         $startsAt = now()->addDay()->setTime(17, 30);
 
-        app(BookingScheduler::class)->scheduleAndConfirm($booking, $startsAt, 30);
+        app(BookingScheduler::class)->scheduleAndConfirm($booking, $startsAt, 30, actor: $this->bookingActor());
 
         $booking->refresh();
 

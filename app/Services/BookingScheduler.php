@@ -9,10 +9,14 @@ use App\Models\Customer;
 use App\Models\Interaction;
 use App\Models\Service;
 use App\Models\Source;
+use App\Models\User;
 use Carbon\CarbonImmutable;
 use Carbon\CarbonInterface;
+use Illuminate\Auth\Access\AuthorizationException;
+use Illuminate\Contracts\Auth\Access\Gate as GateContract;
 use Illuminate\Database\UniqueConstraintViolationException;
 use Illuminate\Support\Facades\DB;
+use Illuminate\Support\Facades\Gate;
 use Illuminate\Validation\ValidationException;
 
 class BookingScheduler
@@ -132,8 +136,11 @@ class BookingScheduler
         }, 3);
     }
 
-    public function scheduleAndConfirm(Booking $booking, CarbonInterface $startsAt, int $durationMinutes): Booking
+    public function scheduleAndConfirm(Booking $booking, CarbonInterface $startsAt, int $durationMinutes, ?User $actor = null): Booking
     {
+        $gate = $this->manualGate($actor);
+        $gate->authorize('confirmBooking', $booking);
+        $gate->authorize('rescheduleBooking', $booking);
         if ($durationMinutes <= 0) {
             throw ValidationException::withMessages(['duration_minutes' => 'La duración debe ser mayor que cero.']);
         }
@@ -142,12 +149,14 @@ class BookingScheduler
             'starts_at' => $startsAt,
             'ends_at' => $startsAt->copy()->addMinutes($durationMinutes),
             'status' => 'confirmada',
-        ]);
+        ], $actor);
     }
 
-    public function confirm(Booking $booking): Booking
+    public function confirm(Booking $booking, ?User $actor = null): Booking
     {
-        return $this->updateManual($booking, ['status' => 'confirmada']);
+        $this->manualGate($actor)->authorize('confirmBooking', $booking);
+
+        return $this->updateManual($booking, ['status' => 'confirmada'], $actor);
     }
 
     /** Translate form fields without changing the originally requested date. */
@@ -173,10 +182,22 @@ class BookingScheduler
         return $data;
     }
 
-    public function createManual(array $data): Booking
+    public function createManual(array $data, ?User $actor = null): Booking
     {
-        return DB::transaction(function () use ($data): Booking {
+        $this->authorizeManualCreation($data, $actor);
+        if (isset($data['interaction_id'])) {
+            throw new AuthorizationException('Utiliza la conversion desde la interaccion.');
+        }
+
+        return $this->storeManualBooking($data, $actor);
+    }
+
+    /** Shared persistence, reachable only after authorization of a manual entry point. */
+    private function storeManualBooking(array $data, User $actor): Booking
+    {
+        return DB::transaction(function () use ($data, $actor): Booking {
             $this->lockServices([$data['service_id'] ?? null]);
+            $this->authorizeManualCreation($data, $actor);
             $booking = new Booking(array_replace([
                 'booking_mode' => 'time_slots', 'availability_policy' => 'blocking', 'status' => 'pendiente',
             ], $data));
@@ -187,10 +208,16 @@ class BookingScheduler
         }, 3);
     }
 
-    public function updateManual(Booking $booking, array $data): Booking
+    public function updateManual(Booking $booking, array $data, ?User $actor = null): Booking
     {
-        return DB::transaction(function () use ($booking, $data): Booking {
+        $gate = $this->manualGate($actor);
+        $gate->authorize('update', $booking);
+        $this->assertManualFields($data);
+
+        return DB::transaction(function () use ($booking, $data, $actor): Booking {
             $locked = $this->lockBooking($booking, $data['service_id'] ?? $booking->service_id);
+            $gate = $this->manualGate($actor);
+            $gate->authorize('update', $locked);
             if (! $locked->canBeEdited()) {
                 throw ValidationException::withMessages(['booking' => 'Esta reserva ya no se puede modificar.']);
             }
@@ -204,8 +231,25 @@ class BookingScheduler
                     throw ValidationException::withMessages(['booking' => 'La reserva ha cambiado. Recarga la página antes de continuar.']);
                 }
             }
-            unset($data['requested_date'], $data['google_event_id'], $data['google_synced_at']);
             $locked->fill($data);
+            $gate->authorize('update', $locked);
+            if ($locked->isDirty('customer_id')) {
+                $gate->authorize('reassignCustomer', $locked);
+            }
+            if ($locked->isDirty(['interaction_id', 'requested_date'])) {
+                throw new AuthorizationException('No se puede cambiar la vinculacion ni la fecha original.');
+            }
+            if ($locked->isDirty('status')) {
+                match ($locked->status) {
+                    'confirmada' => $gate->authorize('confirmBooking', $locked),
+                    'cancelada' => $gate->authorize('cancelBooking', $locked),
+                    'realizada' => $gate->authorize('completeBookingManually', $locked),
+                    default => throw new AuthorizationException('Transicion manual no autorizada.'),
+                };
+            }
+            if ($locked->isDirty(['starts_at', 'ends_at', 'service_id', 'source_id', 'booking_mode', 'availability_policy'])) {
+                $gate->authorize('rescheduleBooking', $locked);
+            }
             $schedulingChanged = $locked->isDirty(['status', 'service_id', 'source_id', 'starts_at', 'ends_at', 'customer_id', 'booking_mode', 'availability_policy']);
             $this->validateManual($locked, $schedulingChanged);
             $locked->save();
@@ -275,24 +319,34 @@ class BookingScheduler
         if ($duplicates?->lockForUpdate()->first()) {
             throw BookingAlreadyExistsException::create();
         }
-        if ($booking->starts_at) {
+        // Pending schedules are proposals; only confirmations reserve availability.
+        if ($booking->status === 'confirmada' && $booking->starts_at) {
             $this->availabilityService->assertNoConflict($booking);
         }
     }
 
-    public function createFromInteraction(Interaction $interaction, array $data): Booking
+    public function createFromInteraction(Interaction $interaction, array $data, ?User $actor = null): Booking
     {
-        return DB::transaction(function () use ($interaction, $data): Booking {
+        $this->manualGate($actor)->authorize('createPendingBooking', $interaction);
+        $this->authorizeManualCreation($data, $actor);
+
+        return DB::transaction(function () use ($interaction, $data, $actor): Booking {
             $this->lockServices([$interaction->service_id]);
             $lead = Interaction::query()->whereKey($interaction->id)->lockForUpdate()->firstOrFail();
             if ($lead->service_id !== $interaction->service_id || ! $lead->canBeEdited()
                 || $lead->bookings()->lockForUpdate()->first()) {
                 throw ValidationException::withMessages(['booking' => 'El lead ha cambiado o ya tiene una reserva. Recarga la página.']);
             }
-            $booking = $this->createManual(array_replace($data, [
+            $boundData = [
                 'customer_id' => $lead->customer_id, 'interaction_id' => $lead->id,
                 'source_id' => $lead->source_id, 'service_id' => $lead->service_id,
-            ]));
+            ];
+            foreach ($boundData as $field => $value) {
+                if (array_key_exists($field, $data) && (string) $data[$field] !== (string) $value) {
+                    throw new AuthorizationException('No se pueden reasignar datos de la interaccion.');
+                }
+            }
+            $booking = $this->storeManualBooking(array_replace($data, $boundData), $actor);
             if (in_array($lead->status, ['nuevo', 'contactado'], true)) {
                 $lead->update(['status' => 'reservado']);
             }
@@ -314,14 +368,42 @@ class BookingScheduler
         }, 3);
     }
 
-    public function delete(Booking $booking): void
+    public function delete(Booking $booking, ?User $actor = null): void
     {
-        DB::transaction(function () use ($booking): void {
-            $locked = $this->lockBooking($booking);
-            if (! $locked->canBeEdited() || $locked->google_event_id) {
-                throw ValidationException::withMessages(['booking' => 'No se puede eliminar. Cancela primero la reserva y comprueba su sincronización.']);
-            }
-            $locked->delete();
-        }, 3);
+        // Deletion is deliberately denied by policy, including to Admin/Manager.
+        $this->manualGate($actor)->authorize('delete', $booking);
+    }
+
+    private function manualGate(?User $actor): GateContract
+    {
+        $currentActor = $actor?->exists ? $actor->fresh() : null;
+        if (! $currentActor) {
+            throw new AuthorizationException('Las operaciones manuales requieren un actor autorizado.');
+        }
+
+        return Gate::forUser($currentActor);
+    }
+
+    private function authorizeManualCreation(array $data, ?User $actor): void
+    {
+        $gate = $this->manualGate($actor);
+        $gate->authorize('createPendingBooking', Booking::class);
+        $this->assertManualFields($data);
+        if (! in_array($data['status'] ?? 'pendiente', ['pendiente', 'confirmada'], true)) {
+            throw ValidationException::withMessages(['status' => 'Selecciona pendiente o confirmada al crear la reserva.']);
+        }
+        if (($data['status'] ?? 'pendiente') === 'confirmada') {
+            $gate->authorize('confirmBooking', Booking::class);
+        }
+    }
+
+    private function assertManualFields(array $data): void
+    {
+        $allowed = ['customer_id', 'interaction_id', 'service_id', 'source_id', 'booking_mode',
+            'availability_policy', 'requested_date', 'starts_at', 'ends_at', 'status', 'notes',
+            'customer_message', 'custom_fields', 'participants_count', 'language', 'level'];
+        if (array_diff(array_keys($data), $allowed) !== []) {
+            throw new AuthorizationException('La operacion contiene campos no autorizados.');
+        }
     }
 }

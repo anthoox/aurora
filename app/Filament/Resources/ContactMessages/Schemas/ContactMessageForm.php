@@ -3,7 +3,6 @@
 namespace App\Filament\Resources\ContactMessages\Schemas;
 
 use Filament\Forms\Components\Select;
-use Filament\Forms\Components\Textarea;
 use Filament\Schemas\Components\Section;
 use Filament\Schemas\Schema;
 
@@ -20,7 +19,6 @@ class ContactMessageForm
                             ->options([
                                 'nuevo' => 'Nuevo',
                                 'respondido' => 'Respondido',
-                                'convertido' => 'Convertido',
                                 'archivado' => 'Archivado',
                             ])
                             ->required(),

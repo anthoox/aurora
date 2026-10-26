@@ -6,6 +6,7 @@ use App\Models\ContactMessage;
 use App\Models\Customer;
 use App\Models\Source;
 use Illuminate\Foundation\Testing\RefreshDatabase;
+use Illuminate\Support\Str;
 use Illuminate\Testing\TestResponse;
 use PHPUnit\Framework\Attributes\DataProvider;
 use Tests\TestCase;
@@ -27,6 +28,7 @@ class ContactMessageCustomFieldsTest extends TestCase
     private function submit(array $overrides = []): TestResponse
     {
         return $this->withHeader('X-Aurora-Token', 'contact-token')
+            ->withHeader('Idempotency-Key', (string) Str::uuid())
             ->postJson('/api/contact-messages', array_replace([
                 'first_name' => 'Ana', 'last_name' => 'García',
                 'email' => 'ana@example.com', 'phone' => '+34 600 123 456',
@@ -44,7 +46,7 @@ class ContactMessageCustomFieldsTest extends TestCase
             'message' => 'Mensaje de contacto recibido correctamente',
             'contact_message_id' => $message->id,
         ]);
-        $this->assertSame($expected, $message->custom_fields);
+        $this->assertJsonDataSame($expected, $message->custom_fields);
         $this->assertSame('nuevo', $message->status);
         $this->assertSame('Consulta de prueba', $message->message);
         $this->assertSame('Ana', $message->first_name);
@@ -52,10 +54,10 @@ class ContactMessageCustomFieldsTest extends TestCase
         $this->assertSame('ana@example.com', $message->email);
         $this->assertSame('+34 600 123 456', $message->phone);
         $this->assertSame(Source::firstOrFail()->id, $message->source_id);
-        $this->assertSame(Customer::firstOrFail()->id, $message->customer_id);
-        $this->assertNull($message->customer->metadata);
+        $this->assertNull($message->customer_id);
+        $this->assertNull($message->interaction_id);
         $this->assertDatabaseCount('contact_messages', 1);
-        $this->assertDatabaseCount('customers', 1);
+        $this->assertDatabaseCount('customers', 0);
     }
 
     public static function optionalFields(): iterable
@@ -80,12 +82,11 @@ class ContactMessageCustomFieldsTest extends TestCase
         $response = $this->submit(['custom_fields' => $fields])->assertCreated();
         $message = ContactMessage::findOrFail($response->json('contact_message_id'));
 
-        $this->assertSame($fields, $message->custom_fields);
+        $this->assertJsonDataSame($fields, $message->custom_fields);
         $response->assertExactJson([
             'message' => 'Mensaje de contacto recibido correctamente',
             'contact_message_id' => $message->id,
         ]);
-        $this->assertNull($message->customer->metadata);
     }
 
     #[DataProvider('invalidFields')]
@@ -132,13 +133,13 @@ class ContactMessageCustomFieldsTest extends TestCase
             $response = $this->submit([
                 'first_name' => 'Nombre enviado '.$index,
                 'custom_fields' => $fields,
-                'metadata' => ['empresa' => 'No debe guardarse'],
             ])->assertCreated();
             $message = ContactMessage::findOrFail($response->json('contact_message_id'));
 
-            $this->assertSame($customer->id, $message->customer_id);
+            $this->assertNull($message->customer_id);
+            $this->assertNull($message->interaction_id);
             $this->assertSame('Nombre enviado '.$index, $message->first_name);
-            $this->assertSame($fields, $message->custom_fields);
+            $this->assertJsonDataSame($fields, $message->custom_fields);
             $this->assertSame($original, $customer->fresh()->getRawOriginal());
         }
 

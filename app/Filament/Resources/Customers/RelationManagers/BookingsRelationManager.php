@@ -10,6 +10,7 @@ use Filament\Actions\EditAction;
 use Filament\Actions\ViewAction;
 use Filament\Resources\RelationManagers\RelationManager;
 use Filament\Tables\Columns\TextColumn;
+use Filament\Tables\Filters\Filter;
 use Filament\Tables\Table;
 use Illuminate\Database\Eloquent\Builder;
 use Illuminate\Database\Eloquent\Model;
@@ -18,15 +19,17 @@ class BookingsRelationManager extends RelationManager
 {
     protected static string $relationship = 'bookings';
 
-    protected static ?string $title = 'PrÃƒÂ³ximas reservas';
+    protected static ?string $title = 'Próximas y pendientes sin horario';
 
     public function table(Table $table): Table
     {
         return $table
             ->modifyQueryUsing(
                 fn (Builder $query) => $query
-                    ->where('starts_at', '>=', now())
                     ->whereIn('status', ['pendiente', 'confirmada'])
+                    ->where(fn (Builder $query): Builder => $query->where('starts_at', '>=', now())
+                        ->orWhere(fn (Builder $query): Builder => $query->where('status', 'pendiente')
+                            ->whereNull('starts_at')->whereNull('ends_at')))
                     ->orderBy('starts_at')
             )
             ->columns([
@@ -48,6 +51,7 @@ class BookingsRelationManager extends RelationManager
                 TextColumn::make('starts_at')
                     ->label('Fecha')
                     ->dateTime('d/m/Y H:i')
+                    ->placeholder('Sin horario')
                     ->sortable(),
 
                 TextColumn::make('duration')
@@ -84,13 +88,19 @@ class BookingsRelationManager extends RelationManager
                         default => 'gray',
                     }),
             ])
+            ->filters([
+                Filter::make('pending_without_schedule')
+                    ->label('Pendientes sin horario')
+                    ->query(fn (Builder $query): Builder => $query->where('status', 'pendiente')
+                        ->whereNull('starts_at')->whereNull('ends_at')),
+            ])
             ->headerActions([
                 CreateAction::make()
                     ->label('Nueva reserva')
                     ->using(function (array $data): Model {
                         return app(BookingScheduler::class)->createManual([
                             ...$data, 'customer_id' => $this->getOwnerRecord()->getKey(),
-                        ]);
+                        ], actor: auth()->user());
                     })
                     ->url(BookingResource::getUrl('create')),
             ])
@@ -102,7 +112,7 @@ class BookingsRelationManager extends RelationManager
 
                 EditAction::make()
                     ->using(function (Model $record, array $data): Model {
-                        return app(BookingScheduler::class)->updateManual($record, $data);
+                        return app(BookingScheduler::class)->updateManual($record, $data, actor: auth()->user());
                     })
                     ->url(fn ($record) => BookingResource::getUrl('edit', ['record' => $record]))
                     ->disabled(fn ($record) => ! $record->canBeEdited())

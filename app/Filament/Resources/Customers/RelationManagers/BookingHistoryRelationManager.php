@@ -97,7 +97,7 @@ class BookingHistoryRelationManager extends RelationManager
 
                 EditAction::make()
                     ->using(function (Model $record, array $data): Model {
-                        return app(BookingScheduler::class)->updateManual($record, $data);
+                        return app(BookingScheduler::class)->updateManual($record, $data, actor: auth()->user());
                     })
                     ->url(fn ($record) => BookingResource::getUrl('edit', ['record' => $record]))
                     ->disabled(fn ($record) => ! $record->canBeEdited())

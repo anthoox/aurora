@@ -9,10 +9,11 @@ use Carbon\Carbon;
 use Filament\Actions\Action;
 use Filament\Actions\EditAction;
 use Filament\Forms\Components\DatePicker;
-use Filament\Forms\Components\Select;
+use Filament\Forms\Components\TextInput;
 use Filament\Forms\Components\TimePicker;
 use Filament\Notifications\Notification;
 use Filament\Resources\Pages\ViewRecord;
+use Illuminate\Support\Facades\Gate;
 
 class ViewBooking extends ViewRecord
 {
@@ -24,29 +25,29 @@ class ViewBooking extends ViewRecord
     {
         return [
             Action::make('confirmRequest')
+                ->authorize(fn (): bool => Gate::allows('confirmBooking', $this->record))
                 ->label('Confirmar solicitud')
                 ->icon('heroicon-o-check-circle')
                 ->color('success')
                 ->requiresConfirmation()
-                ->visible(fn (): bool => $this->record->booking_mode === 'time_slots'
-                    && $this->record->status === 'pendiente'
+                ->visible(fn (): bool => $this->record->status === 'pendiente'
                     && $this->record->starts_at && $this->record->ends_at)
                 ->action(function (): void {
-                    $this->runBookingOperation(fn () => app(BookingScheduler::class)->confirm($this->record));
+                    $this->runBookingOperation(fn () => app(BookingScheduler::class)->confirm($this->record, actor: auth()->user()));
                     Notification::make()->title('Solicitud confirmada')->success()->send();
                     $this->redirect(BookingResource::getUrl('view', ['record' => $this->record]));
                 }),
             Action::make('scheduleAndConfirm')
-                ->label('Asignar horario y confirmar')
+                ->authorize(fn (): bool => Gate::allows('confirmBooking', $this->record)
+                    && Gate::allows('rescheduleBooking', $this->record))
+                ->label(fn (): string => $this->record->starts_at ? 'Modificar horario y confirmar' : 'Asignar horario y confirmar')
                 ->icon('heroicon-o-calendar-days')
                 ->color('success')
-                ->visible(fn (): bool => in_array($this->record->booking_mode, ['request_only', 'date_only'], true)
-                    && $this->record->status === 'pendiente'
-                    && ! $this->record->starts_at)
+                ->visible(fn (): bool => $this->record->status === 'pendiente')
                 ->form([
                     DatePicker::make('booking_date')
                         ->label('Fecha acordada')
-                        ->default(fn () => $this->record->requested_date?->toDateString())
+                        ->default(fn () => ($this->record->starts_at ?? $this->record->requested_date)?->toDateString())
                         ->native(false)
                         ->minDate(today())
                         ->required(),
@@ -54,19 +55,18 @@ class ViewBooking extends ViewRecord
                     TimePicker::make('start_time')
                         ->label('Hora de inicio')
                         ->seconds(false)
+                        ->default(fn () => $this->record->starts_at?->format('H:i'))
                         ->minutesStep(15)
                         ->required(),
 
-                    Select::make('duration_minutes')
-                        ->label('DuraciÃƒÂ³n')
-                        ->options([
-                            30 => '30 minutos',
-                            45 => '45 minutos',
-                            60 => '1 hora',
-                            90 => '1 hora y 30 minutos',
-                            120 => '2 horas',
-                        ])
-                        ->default(60)
+                    TextInput::make('duration_minutes')
+                        ->label('Duración en minutos')
+                        ->numeric()
+                        ->integer()
+                        ->minValue(1)
+                        ->default(fn (): int => $this->record->starts_at && $this->record->ends_at
+                            ? (int) $this->record->starts_at->diffInMinutes($this->record->ends_at)
+                            : 60)
                         ->required(),
                 ])
                 ->action(function (array $data): void {
@@ -76,6 +76,7 @@ class ViewBooking extends ViewRecord
                         $this->record,
                         $startsAt,
                         (int) $data['duration_minutes'],
+                        actor: auth()->user(),
                     ));
 
                     Notification::make()
