@@ -3,6 +3,7 @@
 namespace App\Filament\Resources\Interactions\Tables;
 
 use App\Filament\Resources\Bookings\BookingResource;
+use App\Models\Interaction;
 use Filament\Actions\Action;
 use Filament\Actions\EditAction;
 use Filament\Actions\ViewAction;
@@ -24,8 +25,37 @@ class InteractionsTable
                     ->sortable()
                     ->toggleable(isToggledHiddenByDefault: true),
 
+                TextColumn::make('submitted_identity')
+                    ->label('Identidad de la solicitud')
+                    ->state(function (Interaction $record): string {
+                        $name = trim("{$record->submitted_first_name} {$record->submitted_last_name}");
+                        if ($name !== '') {
+                            return $name;
+                        }
+                        if ($record->hasSubmittedIdentity()) {
+                            return 'Nombre no enviado';
+                        }
+
+                        return trim("{$record->customer?->first_name} {$record->customer?->last_name}") ?: 'Sin nombre';
+                    })
+                    ->description(fn (Interaction $record): string => $record->hasSubmittedIdentity()
+                        ? ('Datos enviados'.(filled($record->submitted_email) ? ' · '.$record->submitted_email : ''))
+                        : 'Histórico · datos de la ficha')
+                    ->icon(fn (Interaction $record): ?string => $record->submittedIdentityDifferences() !== []
+                        ? 'heroicon-o-information-circle' : null)
+                    ->iconColor('gray')
+                    ->tooltip(fn (Interaction $record): ?string => $record->submittedIdentityDifferences() !== []
+                        ? 'Difiere de la ficha: '.implode(', ', $record->submittedIdentityDifferences()) : null)
+                    ->searchable(query: fn (Builder $query, string $search): Builder => $query->where(
+                        fn (Builder $identity): Builder => $identity
+                            ->where('submitted_first_name', 'like', "%{$search}%")
+                            ->orWhere('submitted_last_name', 'like', "%{$search}%")
+                            ->orWhere('submitted_email', 'like', "%{$search}%")
+                            ->orWhere('submitted_phone', 'like', "%{$search}%")
+                    )),
+
                 TextColumn::make('customer.email')
-                    ->label('Cliente')
+                    ->label('Ficha vinculada')
                     ->description(fn($record): string => trim(
                         "{$record->customer?->first_name} {$record->customer?->last_name}"
                     ))
