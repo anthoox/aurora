@@ -6,7 +6,9 @@ use App\Filament\Concerns\HandlesBookingValidation;
 use App\Filament\Resources\Bookings\BookingResource;
 use App\Filament\Resources\Interactions\InteractionResource;
 use App\Models\Booking;
+use App\Models\Interaction;
 use App\Services\BookingScheduler;
+use App\Support\InteractionRecipientResolver;
 use Filament\Actions\Action;
 use Filament\Actions\EditAction;
 use Filament\Forms\Components\DatePicker;
@@ -15,13 +17,19 @@ use Filament\Forms\Components\Textarea;
 use Filament\Forms\Components\TimePicker;
 use Filament\Resources\Pages\ViewRecord;
 use Filament\Schemas\Components\Utilities\Get;
+use Filament\Schemas\Components\Text;
 use Illuminate\Support\Facades\Gate;
+use Illuminate\Validation\ValidationException;
+use Livewire\Attributes\Locked;
 
 class ViewInteraction extends ViewRecord
 {
     use HandlesBookingValidation;
 
     protected static string $resource = InteractionResource::class;
+
+    #[Locked]
+    public ?array $validatedWhatsAppRecipient = null;
 
     protected function getHeaderActions(): array
     {
@@ -34,49 +42,8 @@ class ViewInteraction extends ViewRecord
                 ->url(fn () => BookingResource::getUrl('view', [
                     'record' => $this->record->bookings()->latest()->first(),
                 ])),
-            Action::make('whatsapp')
-                ->label('WhatsApp')
-                ->icon('heroicon-o-chat-bubble-left-right')
-                ->color('success')
-                ->disabled(fn () => blank($this->record->customer->phone))
-                ->tooltip(
-                    fn () => blank($this->record->customer->phone)
-                    ? 'Este cliente no tiene telÃƒÂ©fono registrado'
-                    : 'Contactar por WhatsApp'
-                )
-                ->url(function () {
-                    $phone = preg_replace('/\D+/', '', $this->record->customer->phone);
-
-                    $serviceName = $this->record->service?->name ?? 'tu consulta';
-                    $sourceName = $this->record->source?->name ?? 'nuestra web';
-
-                    $message = "Hola {$this->record->customer->first_name}, te contacto desde {$sourceName} por tu consulta sobre {$serviceName}.";
-
-                    return 'https://wa.me/'.$phone.'?text='.urlencode($message);
-                })
-                ->openUrlInNewTab(),
-            Action::make('email')
-                ->label('Email')
-                ->icon('heroicon-o-envelope')
-                ->color('info')
-                ->disabled(fn () => blank($this->record->customer->email))
-                ->tooltip(
-                    fn () => blank($this->record->customer->email)
-                    ? 'Este cliente no tiene email registrado'
-                    : 'Contactar por email'
-                )
-                ->url(function () {
-                    $serviceName = $this->record->service?->name ?? 'tu consulta';
-                    $sourceName = $this->record->source?->name ?? 'nuestra web';
-
-                    $subject = "Consulta sobre {$serviceName}";
-                    $body = "Hola {$this->record->customer->first_name},\n\n"
-                      ."Te contacto desde {$sourceName} por tu consulta sobre {$serviceName}.";
-
-                    return 'mailto:'.$this->record->customer->email
-                      .'?subject='.rawurlencode($subject)
-                      .'&body='.rawurlencode($body);
-                }),
+            $this->communicationAction('whatsapp'),
+            $this->communicationAction('email'),
 
             Action::make('createBooking')
                 ->authorize(fn (): bool => Gate::allows('createPendingBooking', $this->record))
@@ -146,5 +113,165 @@ class ViewInteraction extends ViewRecord
                 )
                 ->color(fn () => $this->record->canBeEdited() ? 'primary' : 'gray'),
         ];
+    }
+
+    private function communicationAction(string $channel): Action
+    {
+        $isWhatsApp = $channel === 'whatsapp';
+
+        return Action::make($channel)
+            ->label($isWhatsApp ? 'WhatsApp' : 'Email')
+            ->icon($isWhatsApp ? 'heroicon-o-chat-bubble-left-right' : 'heroicon-o-envelope')
+            ->color($isWhatsApp ? 'success' : 'info')
+            ->disabled(fn (): bool => ! $this->recipients($channel)['available'])
+            ->tooltip(function () use ($channel): string {
+                $result = $this->recipients($channel);
+                if (! $result['available']) {
+                    return 'No hay un destinatario válido para este canal';
+                }
+                if ($result['requires_choice']) {
+                    return 'Elegir destinatario: solicitud original o ficha vinculada';
+                }
+
+                return $this->recipientLabel($result['options'][$result['preferred_source']]);
+            })
+            ->url(function () use ($channel): ?string {
+                $result = $this->recipients($channel);
+                if (! $result['available'] || $result['requires_choice']) {
+                    return null;
+                }
+
+                return $this->communicationUrl($channel, $result['options'][$result['preferred_source']]);
+            })
+            ->openUrlInNewTab($isWhatsApp)
+            ->modal(fn (): bool => $this->recipients($channel)['requires_choice'])
+            ->modalHeading($isWhatsApp ? 'Elegir destinatario de WhatsApp' : 'Elegir destinatario de correo')
+            ->modalDescription('Revisa el destinatario antes de abrir la aplicación externa. Aurora no envía el mensaje.')
+            ->modalSubmitActionLabel($isWhatsApp ? 'Validar destinatario' : 'Abrir correo')
+            ->beforeFormFilled(function () use ($isWhatsApp): void {
+                if ($isWhatsApp) {
+                    $this->validatedWhatsAppRecipient = null;
+                }
+            })
+            ->schema([
+                Select::make('recipient_source')
+                    ->label('Destinatario')
+                    ->options(fn (): array => array_map(
+                        fn (array $option): string => $this->recipientLabel($option),
+                        $this->recipients($channel)['options'],
+                    ))
+                    ->default(fn (): ?string => $this->recipients($channel)['preferred_source'])
+                    ->required()
+                    ->live(),
+                Text::make(function (Get $get) use ($channel): string {
+                    $source = $get('recipient_source');
+                    $option = is_string($source) ? ($this->recipients($channel)['options'][$source] ?? null) : null;
+
+                    return $option ? 'Destino seleccionado: '.$this->recipientLabel($option) : 'Selecciona un destinatario disponible';
+                }),
+            ])
+            ->action(function (array $data) use ($channel): void {
+                // Resolve again from persisted records, never from browser-supplied personal data.
+                $record = $this->record->fresh(['customer']);
+                abort_unless($record, 404);
+                $result = app(InteractionRecipientResolver::class)->resolve($record, $channel);
+                $source = $data['recipient_source'] ?? null;
+                $option = is_string($source) ? ($result['options'][$source] ?? null) : null;
+                if ($option === null) {
+                    throw ValidationException::withMessages([
+                        $this->getMountedActionSchema()->getStatePath().'.recipient_source' => 'Selecciona un destinatario disponible.',
+                    ]);
+                }
+
+                if ($channel === 'whatsapp') {
+                    $this->validatedWhatsAppRecipient = [
+                        'source' => $source,
+                        'fingerprint' => $this->whatsAppFingerprint($record),
+                    ];
+                    $this->replaceMountedAction('validatedWhatsApp');
+
+                    return;
+                }
+
+                $this->redirect($this->communicationUrl($channel, $option));
+            });
+    }
+
+    public function validatedWhatsAppAction(): Action
+    {
+        return Action::make('validatedWhatsApp')
+            ->modalHeading('Abrir WhatsApp')
+            ->modalWidth('md')
+            ->modalSubmitAction(false)
+            ->modalCancelActionLabel('Cerrar')
+            ->schema([
+                Text::make(function (): string {
+                    $option = $this->validatedWhatsAppOption();
+
+                    return $option !== null
+                        ? 'Destinatario validado: '.$this->recipientLabel($option)
+                        : 'Los datos han cambiado o la selección ya no es válida. Cierra y selecciona de nuevo el destinatario.';
+                }),
+            ])
+            ->extraModalFooterActions([
+                Action::make('openWhatsApp')
+                    ->label('Abrir WhatsApp')
+                    ->icon('heroicon-o-arrow-top-right-on-square')
+                    ->color('success')
+                    ->disabled(fn (): bool => $this->validatedWhatsAppOption() === null)
+                    ->url(function (): ?string {
+                        $option = $this->validatedWhatsAppOption();
+
+                        return $option !== null ? $this->communicationUrl('whatsapp', $option) : null;
+                    })
+                    ->openUrlInNewTab(),
+            ]);
+    }
+
+    private function validatedWhatsAppOption(): ?array
+    {
+        if ($this->validatedWhatsAppRecipient === null) {
+            return null;
+        }
+        $record = $this->record->fresh(['customer']);
+        if ($record === null || ! hash_equals($this->validatedWhatsAppRecipient['fingerprint'], $this->whatsAppFingerprint($record))) {
+            return null;
+        }
+
+        return app(InteractionRecipientResolver::class)->resolve($record, 'whatsapp')['options'][$this->validatedWhatsAppRecipient['source']] ?? null;
+    }
+
+    private function whatsAppFingerprint(Interaction $record): string
+    {
+        return hash('sha256', serialize([$record->getAttributes(), $record->customer?->getAttributes()]));
+    }
+
+    private function recipients(string $channel): array
+    {
+        return app(InteractionRecipientResolver::class)->resolve($this->record, $channel);
+    }
+
+    private function recipientLabel(array $option): string
+    {
+        return $option['label'].' — '.($option['name'] ?? 'Sin nombre').' — '.$option['destination'];
+    }
+
+    private function communicationUrl(string $channel, array $option): string
+    {
+        $greeting = $option['greeting_name'] !== null ? 'Hola '.$option['greeting_name'] : 'Hola';
+        $serviceName = $this->record->service?->name ?? 'tu consulta';
+        $sourceName = $this->record->source?->name ?? 'nuestra web';
+        $message = "Te contacto desde {$sourceName} por tu consulta sobre {$serviceName}.";
+
+        if ($channel === 'whatsapp') {
+            // Format only the link; do not infer a country code or change stored data.
+            $phone = preg_replace('/\D+/', '', $option['destination']);
+
+            return 'https://wa.me/'.$phone.'?text='.rawurlencode($greeting.', '.lcfirst($message));
+        }
+
+        return 'mailto:'.rawurlencode($option['destination'])
+            .'?subject='.rawurlencode('Consulta sobre '.$serviceName)
+            .'&body='.rawurlencode($greeting.",\n\n".$message);
     }
 }
