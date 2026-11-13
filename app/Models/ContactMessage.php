@@ -2,6 +2,7 @@
 
 namespace App\Models;
 
+use App\Models\Concerns\HasPublicReference;
 use App\Observers\ContactMessageObserver;
 use Illuminate\Database\Eloquent\Attributes\ObservedBy;
 use Illuminate\Database\Eloquent\Model;
@@ -10,6 +11,8 @@ use Illuminate\Validation\ValidationException;
 #[ObservedBy(ContactMessageObserver::class)]
 class ContactMessage extends Model
 {
+    use HasPublicReference;
+
     protected $fillable = [
         'customer_id',
         'interaction_id',

@@ -2,6 +2,7 @@
 
 namespace App\Models;
 
+use App\Models\Concerns\HasPublicReference;
 use App\Rules\CustomFields;
 use App\Rules\InteractionOriginalData;
 use Illuminate\Database\Eloquent\Model;
@@ -10,6 +11,8 @@ use Illuminate\Support\Facades\Validator;
 
 class Interaction extends Model
 {
+    use HasPublicReference;
+
     protected $fillable = [
         'customer_id',
         'source_id',

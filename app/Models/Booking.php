@@ -2,10 +2,13 @@
 
 namespace App\Models;
 
+use App\Models\Concerns\HasPublicReference;
 use Illuminate\Database\Eloquent\Model;
 
 class Booking extends Model
 {
+    use HasPublicReference;
+
     public const AVAILABILITY_BLOCKING_STATUSES = [
         'confirmada',
     ];
