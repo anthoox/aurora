@@ -18,9 +18,15 @@ use Filament\Schemas\Components\Section;
 use Filament\Schemas\Schema;
 use Filament\Support\Icons\Heroicon;
 use Filament\Tables\Table;
+use Illuminate\Database\Eloquent\Builder;
 
 class InteractionResource extends Resource
 {
+    public static function getEloquentQuery(): Builder
+    {
+        return parent::getEloquentQuery()->with('publicReferenceRecord');
+    }
+
     protected static ?string $model = Interaction::class;
 
     protected static string|BackedEnum|null $navigationIcon = Heroicon::OutlinedInbox;
@@ -62,6 +68,14 @@ class InteractionResource extends Resource
             ->components([
                 Section::make('Resumen del lead')
                     ->schema([
+                        TextEntry::make('publicReferenceRecord.public_reference')
+                            ->label('Referencia')
+                            ->state(fn (Interaction $record): ?string => $record->origin_type === 'booking'
+                                ? $record->publicReferenceRecord?->public_reference : null)
+                            ->placeholder(fn (Interaction $record): string => $record->origin_type === 'booking'
+                                ? 'Sin referencia' : 'No aplica')
+                            ->copyable(),
+
                         TextEntry::make('status')
                             ->label('Estado')
                             ->badge()

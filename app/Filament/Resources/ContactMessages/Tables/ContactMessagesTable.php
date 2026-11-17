@@ -17,6 +17,12 @@ class ContactMessagesTable
     {
         return $table
             ->columns([
+                TextColumn::make('publicReferenceRecord.public_reference')
+                    ->label('Referencia')
+                    ->placeholder('Sin referencia')
+                    ->searchable()
+                    ->copyable(),
+
                 TextColumn::make('email')
                     ->label('Contacto')
                     ->description(fn($record): string => trim(

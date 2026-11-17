@@ -31,13 +31,17 @@ final class CrmPermissions
 
     public const CONVERT_CONTACT = 'contacts.convert';
 
+    public const MANAGE_PUBLIC_REFERENCES = 'public-references.manage';
+
     public static function forRole(string $role): array
     {
         $readAndCreate = [self::VIEW_INTERACTIONS, self::VIEW_BOOKINGS, self::VIEW_CUSTOMERS, self::CREATE_PENDING_BOOKING];
+        $management = [...$readAndCreate, self::CONFIRM_BOOKING, self::RESCHEDULE_BOOKING,
+            self::CANCEL_BOOKING, self::UPDATE_CUSTOMER, self::CREATE_CUSTOMER, self::UPDATE_INTERACTION, self::CONVERT_CONTACT];
 
         return match ($role) {
-            'admin', 'manager' => [...$readAndCreate, self::CONFIRM_BOOKING, self::RESCHEDULE_BOOKING,
-                self::CANCEL_BOOKING, self::UPDATE_CUSTOMER, self::CREATE_CUSTOMER, self::UPDATE_INTERACTION, self::CONVERT_CONTACT],
+            'admin' => [...$management, self::MANAGE_PUBLIC_REFERENCES],
+            'manager' => $management,
             'operator' => $readAndCreate,
             default => [],
         };

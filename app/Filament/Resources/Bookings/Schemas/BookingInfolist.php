@@ -16,8 +16,13 @@ class BookingInfolist
             ->components([
                 Section::make('Resumen de reserva')
                     ->schema([
+                        TextEntry::make('publicReferenceRecord.public_reference')
+                            ->label('Referencia')
+                            ->placeholder('Sin referencia')
+                            ->copyable(),
+
                         TextEntry::make('id')
-                            ->label('Reserva')
+                            ->label('ID interno')
                             ->formatStateUsing(fn ($state) => 'RES-'.$state),
 
                         TextEntry::make('status')

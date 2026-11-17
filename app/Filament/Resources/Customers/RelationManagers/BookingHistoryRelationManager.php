@@ -24,6 +24,7 @@ class BookingHistoryRelationManager extends RelationManager
         return $table
             ->modifyQueryUsing(
                 fn (Builder $query) => $query
+                    ->with('publicReferenceRecord')
                     ->where(function (Builder $query) {
                         $query
                             ->where('starts_at', '<', now())
@@ -32,8 +33,14 @@ class BookingHistoryRelationManager extends RelationManager
                     ->orderByDesc('starts_at')
             )
             ->columns([
+                TextColumn::make('publicReferenceRecord.public_reference')
+                    ->label('Referencia')
+                    ->placeholder('Sin referencia')
+                    ->searchable()
+                    ->copyable(),
+
                 TextColumn::make('id')
-                    ->label('Reserva')
+                    ->label('ID interno')
                     ->formatStateUsing(fn ($state) => 'RES-'.$state),
                 TextColumn::make('booking_origin')
                     ->label('Origen reserva')

@@ -15,8 +15,14 @@ class BookingsTable
     {
         return $table
             ->columns([
+                TextColumn::make('publicReferenceRecord.public_reference')
+                    ->label('Referencia')
+                    ->placeholder('Sin referencia')
+                    ->searchable()
+                    ->copyable(),
+
                 TextColumn::make('id')
-                    ->label('Reserva')
+                    ->label('ID interno')
                     ->formatStateUsing(fn ($state) => 'RES-'.$state)
                     ->searchable()
                     ->sortable(),

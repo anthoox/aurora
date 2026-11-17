@@ -17,6 +17,11 @@ class ContactMessageInfolist
             ->components([
                 Section::make('Datos de contacto')
                     ->schema([
+                        TextEntry::make('publicReferenceRecord.public_reference')
+                            ->label('Referencia')
+                            ->placeholder('Sin referencia')
+                            ->copyable(),
+
                         TextEntry::make('first_name')
                             ->label('Nombre'),
 

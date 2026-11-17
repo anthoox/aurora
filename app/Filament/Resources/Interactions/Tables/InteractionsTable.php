@@ -20,6 +20,15 @@ class InteractionsTable
     {
         return $table
             ->columns([
+                TextColumn::make('publicReferenceRecord.public_reference')
+                    ->label('Referencia')
+                    ->state(fn (Interaction $record): ?string => $record->origin_type === 'booking'
+                        ? $record->publicReferenceRecord?->public_reference : null)
+                    ->placeholder(fn (Interaction $record): string => $record->origin_type === 'booking'
+                        ? 'Sin referencia' : 'No aplica')
+                    ->searchable()
+                    ->copyable(),
+
                 TextColumn::make('id')
                     ->label('ID')
                     ->sortable()
