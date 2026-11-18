@@ -15,6 +15,7 @@ class BookingRequestController extends Controller
             $request->attributes->get('booking_request_source'),
             $request->header('Idempotency-Key'),
             $request->validated(),
+            (int) $request->header('X-Aurora-Response-Version', '1'),
         ), 201);
     }
 }

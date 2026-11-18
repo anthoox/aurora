@@ -15,6 +15,7 @@ class ContactMessageController extends Controller
             $request->attributes->get('contact_message_source'),
             $request->header('Idempotency-Key'),
             $request->validated(),
+            (int) $request->header('X-Aurora-Response-Version', '1'),
         ), 201);
     }
 }

@@ -36,6 +36,9 @@ class StoreContactMessage extends FormRequest
     public function after(): array
     {
         return [function (ValidationValidator $validator): void {
+            if (! in_array($this->header('X-Aurora-Response-Version'), [null, '1', '2'], true)) {
+                $validator->errors()->add('response_version', 'X-Aurora-Response-Version debe ser 1 o 2.');
+            }
             foreach (array_diff(array_keys($this->all()), array_keys($this->rules())) as $field) {
                 $validator->errors()->add($field, 'Campo no admitido.');
             }
