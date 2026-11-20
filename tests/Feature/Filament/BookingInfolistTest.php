@@ -23,12 +23,14 @@ use Livewire\Component;
 use Livewire\Livewire;
 use Mockery;
 use PHPUnit\Framework\Attributes\DataProvider;
+use Tests\Concerns\ConfiguresManualBookingCalendar;
 use Tests\Concerns\CreatesCrmUsers;
 use Tests\Concerns\RebuildsMySqlDatabase;
 use Tests\TestCase;
 
 class BookingInfolistTest extends TestCase
 {
+    use ConfiguresManualBookingCalendar;
     use CreatesCrmUsers;
     use RebuildsMySqlDatabase;
 
@@ -42,6 +44,7 @@ class BookingInfolistTest extends TestCase
     private function booking(array $attributes = []): Booking
     {
         $source = Source::create(['name' => 'Web', 'slug' => 'web', 'api_token' => 'token', 'is_active' => true]);
+        $this->configureManualBookingCalendar($source);
         $service = Service::create(['name' => 'Consulta']);
         $source->services()->attach($service, ['is_active' => true, 'duration_minutes' => 45]);
         $customer = Customer::create(['first_name' => 'Ana', 'email' => 'ana@example.com']);

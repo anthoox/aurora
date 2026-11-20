@@ -18,12 +18,15 @@ use Illuminate\Support\Facades\DB;
 use Illuminate\Validation\ValidationException;
 use Livewire\Livewire;
 use Mockery;
+use PHPUnit\Framework\Attributes\DataProvider;
+use Tests\Concerns\ConfiguresManualBookingCalendar;
 use Tests\Concerns\CreatesCrmUsers;
 use Tests\Concerns\RebuildsMySqlDatabase;
 use Tests\TestCase;
 
 class ManualBookingSafetyTest extends TestCase
 {
+    use ConfiguresManualBookingCalendar;
     use CreatesCrmUsers;
     use RebuildsMySqlDatabase;
 
@@ -39,6 +42,7 @@ class ManualBookingSafetyTest extends TestCase
     {
         parent::setUp();
         $this->source = Source::create(['name' => 'Web', 'slug' => 'web', 'api_token' => 'token', 'is_active' => true]);
+        $this->configureManualBookingCalendar($this->source);
         $this->service = Service::create(['name' => 'Consulta']);
         $this->source->services()->attach($this->service, ['is_active' => true, 'duration_minutes' => 45]);
         $this->scheduler = app(BookingScheduler::class);
@@ -77,6 +81,178 @@ class ManualBookingSafetyTest extends TestCase
         } catch (ValidationException $e) {
             $this->assertNotEmpty($e->errors());
         }
+    }
+
+    public static function invalidCalendarSchedules(): iterable
+    {
+        yield 'before opening' => ['08:45', 30];
+        yield 'at closing' => ['20:00', 30];
+        yield 'ends after closing' => ['19:45', 30];
+        yield 'manual duration exceeds opening' => ['19:00', 90];
+        yield 'outside source grid' => ['10:10', 30];
+        yield 'crosses midnight' => ['19:00', 360];
+    }
+
+    #[DataProvider('invalidCalendarSchedules')]
+    public function test_confirmation_rejects_invalid_calendar_without_writes(string $time, int $duration): void
+    {
+        $start = now()->addDays(2)->setTimeFromTimeString($time);
+        $booking = $this->request(['starts_at' => $start, 'ends_at' => $start->copy()->addMinutes($duration)]);
+        $before = $booking->getAttributes();
+        $events = $booking->events()->count();
+        $this->calendar->shouldNotReceive('createEventFromBooking');
+
+        $this->rejects(fn () => $this->scheduler->confirm($booking, actor: $this->bookingActor()));
+
+        $this->assertSame($before, $booking->fresh()->getAttributes());
+        $this->assertSame($events, $booking->events()->count());
+    }
+
+    public function test_confirmation_uses_actual_duration_and_accepts_the_closing_boundary(): void
+    {
+        // Catalog duration is 45 minutes; both shorter and longer manual durations fit.
+        foreach ([15, 60, 90] as $index => $minutes) {
+            $end = now()->addDays($index + 2)->setTime(20, 0);
+            $booking = $this->request(['starts_at' => $end->copy()->subMinutes($minutes), 'ends_at' => $end]);
+
+            $confirmed = $this->scheduler->confirm($booking, actor: $this->bookingActor())->fresh();
+
+            $this->assertSame('confirmada', $confirmed->status);
+            $this->assertEquals($end, $confirmed->ends_at);
+            $this->assertSame($minutes, (int) $confirmed->starts_at->diffInMinutes($confirmed->ends_at));
+        }
+    }
+
+    public function test_confirmation_respects_closed_and_missing_weekly_hours(): void
+    {
+        $booking = $this->request();
+        $this->source->availabilityExceptions()->create([
+            'date' => $booking->starts_at->toDateString(), 'is_closed' => true, 'is_active' => true,
+        ]);
+        $this->rejects(fn () => $this->scheduler->confirm($booking, actor: $this->bookingActor()));
+        $this->source->availabilityExceptions()->delete();
+        $this->source->openingHours()->where('day_of_week', $booking->starts_at->dayOfWeekIso)->delete();
+        $this->rejects(fn () => $this->scheduler->confirm($booking->fresh(), actor: $this->bookingActor()));
+        $this->assertSame('pendiente', $booking->fresh()->status);
+    }
+
+    public function test_special_intervals_replace_weekly_hours_and_anchor_the_grid(): void
+    {
+        $date = now()->addDays(2)->toDateString();
+        foreach ([['11:10', '12:10'], ['13:10', '14:10']] as [$opens, $closes]) {
+            $this->source->availabilityExceptions()->create([
+                'date' => $date, 'opens_at' => $opens, 'closes_at' => $closes, 'is_active' => true,
+            ]);
+        }
+        $weekly = $this->request(); // 10:00 is normally valid, but not on this special date.
+        $this->rejects(fn () => $this->scheduler->confirm($weekly, actor: $this->bookingActor()));
+        $crossesGap = $this->request(['starts_at' => $date.' 11:55', 'ends_at' => $date.' 13:25']);
+        $this->rejects(fn () => $this->scheduler->confirm($crossesGap, actor: $this->bookingActor()));
+        $valid = $this->request(['starts_at' => $date.' 11:25', 'ends_at' => $date.' 12:10']);
+        $this->assertSame('confirmada', $this->scheduler->confirm($valid, actor: $this->bookingActor())->status);
+    }
+
+    public function test_inactive_closure_does_not_change_the_calendar(): void
+    {
+        $booking = $this->request();
+        $this->source->availabilityExceptions()->create([
+            'date' => $booking->starts_at->toDateString(), 'is_closed' => true, 'is_active' => false,
+        ]);
+        $this->assertSame('confirmada', $this->scheduler->confirm($booking, actor: $this->bookingActor())->status);
+    }
+
+    public function test_pending_proposals_remain_editable_outside_calendar(): void
+    {
+        $booking = $this->request();
+        $this->source->availabilityExceptions()->create([
+            'date' => $booking->starts_at->toDateString(), 'is_closed' => true, 'is_active' => true,
+        ]);
+        $start = $booking->starts_at->copy()->setTime(8, 10);
+        $updated = $this->scheduler->updateManual($booking, [
+            'starts_at' => $start, 'ends_at' => $start->copy()->addMinutes(90),
+        ], actor: $this->bookingActor())->fresh();
+        $this->assertSame('pendiente', $updated->status);
+        $this->assertSame('08:10', $updated->starts_at->format('H:i'));
+        $this->assertNull($updated->google_event_id);
+    }
+
+    public function test_reprogramming_checks_calendar_without_conflicting_with_itself(): void
+    {
+        $booking = $this->scheduler->confirm($this->request(), actor: $this->bookingActor())->fresh();
+        $start = $booking->starts_at->copy()->addMinutes(15);
+        $booking = $this->scheduler->updateManual($booking, [
+            'starts_at' => $start, 'ends_at' => $start->copy()->addMinutes(60),
+        ], actor: $this->bookingActor())->fresh();
+        $this->assertSame('10:15', $booking->starts_at->format('H:i'));
+        $before = $booking->getAttributes();
+        $events = $booking->events()->count();
+        $this->rejects(fn () => $this->scheduler->updateManual($booking, [
+            'starts_at' => $start->copy()->setTime(19, 45), 'ends_at' => $start->copy()->setTime(20, 45),
+        ], actor: $this->bookingActor()));
+        $this->assertSame($before, $booking->fresh()->getAttributes());
+        $this->assertSame($events, $booking->events()->count());
+    }
+
+    public function test_notes_and_cancellation_remain_possible_after_calendar_closes(): void
+    {
+        $booking = $this->scheduler->confirm($this->request(), actor: $this->bookingActor())->fresh();
+        $this->source->availabilityExceptions()->create([
+            'date' => $booking->starts_at->toDateString(), 'is_closed' => true, 'is_active' => true,
+        ]);
+        $booking = $this->scheduler->updateManual($booking, ['notes' => 'Revisada'], actor: $this->bookingActor())->fresh();
+        $this->assertSame('Revisada', $booking->notes);
+        $cancelled = $this->scheduler->updateManual($booking, ['status' => 'cancelada'], actor: $this->bookingActor())->fresh();
+        $this->assertSame('cancelada', $cancelled->status);
+    }
+
+    public function test_valid_calendar_does_not_bypass_conflicts_on_confirmation_or_reprogramming(): void
+    {
+        $blocker = $this->scheduler->confirm($this->request(), actor: $this->bookingActor())->fresh();
+        $start = $blocker->starts_at->copy()->addMinutes(30);
+        $proposal = $this->request(['starts_at' => $start, 'ends_at' => $start->copy()->addMinutes(90)]);
+
+        try {
+            $this->scheduler->confirm($proposal, actor: $this->bookingActor());
+            $this->fail('A valid calendar slot must still reject an overlap.');
+        } catch (ValidationException $exception) {
+            $this->assertStringContainsString('solapa', $exception->errors()['booking'][0]);
+        }
+        $this->assertSame('pendiente', $proposal->fresh()->status);
+
+        $confirmed = $this->scheduler->scheduleAndConfirm(
+            $proposal->fresh(), $start->copy()->setTime(12, 0), 90, actor: $this->bookingActor(),
+        )->fresh();
+        $before = $confirmed->getAttributes();
+        $events = $confirmed->events()->count();
+        $this->calendar->shouldNotReceive('updateEventFromBooking');
+
+        try {
+            $this->scheduler->updateManual($confirmed, [
+                'starts_at' => $start, 'ends_at' => $start->copy()->addMinutes(90),
+            ], actor: $this->bookingActor());
+            $this->fail('Reprogramming must still reject an overlap.');
+        } catch (ValidationException $exception) {
+            $this->assertStringContainsString('solapa', $exception->errors()['booking'][0]);
+        }
+        $this->assertSame($before, $confirmed->fresh()->getAttributes());
+        $this->assertSame($events, $confirmed->events()->count());
+    }
+
+    public function test_filament_confirmation_and_scheduling_reject_a_closed_date(): void
+    {
+        $this->employee();
+        $booking = $this->request();
+        $this->source->availabilityExceptions()->create([
+            'date' => $booking->starts_at->toDateString(), 'is_closed' => true, 'is_active' => true,
+        ]);
+        Livewire::test(ViewBooking::class, ['record' => $booking->id])
+            ->callAction('confirmRequest')->assertNotified('No se pudo guardar la reserva');
+        Livewire::test(ViewBooking::class, ['record' => $booking->id])
+            ->callAction('scheduleAndConfirm', data: [
+                'booking_date' => $booking->starts_at->toDateString(), 'start_time' => '11:00', 'duration_minutes' => 60,
+            ])->assertNotified('No se pudo guardar la reserva');
+        $this->assertSame('pendiente', $booking->fresh()->status);
+        $this->assertSame('10:00', $booking->fresh()->starts_at->format('H:i'));
     }
 
     public function test_confirm_preserves_exact_schedule_and_excludes_itself(): void
@@ -342,6 +518,7 @@ class ManualBookingSafetyTest extends TestCase
     public function test_cross_source_confirmations_respect_same_service_and_other_services_are_independent(): void
     {
         $otherSource = Source::create(['name' => 'Otra web', 'slug' => 'other', 'api_token' => 'other', 'is_active' => true]);
+        $this->configureManualBookingCalendar($otherSource);
         $otherSource->services()->attach($this->service, ['is_active' => true]);
         $a = $this->request();
         $b = $this->request(['source_id' => $otherSource->id]);

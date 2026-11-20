@@ -9,11 +9,13 @@ use App\Models\Source;
 use App\Services\BookingScheduler;
 use Illuminate\Foundation\Testing\RefreshDatabase;
 use Illuminate\Validation\ValidationException;
+use Tests\Concerns\ConfiguresManualBookingCalendar;
 use Tests\Concerns\CreatesCrmUsers;
 use Tests\TestCase;
 
 class BookingSchedulingTest extends TestCase
 {
+    use ConfiguresManualBookingCalendar;
     use CreatesCrmUsers;
     use RefreshDatabase;
 
@@ -89,6 +91,7 @@ class BookingSchedulingTest extends TestCase
         ]);
 
         $source = Source::create(['name' => 'Web', 'slug' => 'web', 'api_token' => 'token', 'is_active' => true]);
+        $this->configureManualBookingCalendar($source);
         $service = Service::create(['name' => 'Servicio']);
         $source->services()->attach($service, ['is_active' => true, 'duration_minutes' => 30]);
 

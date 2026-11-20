@@ -13,6 +13,22 @@ use Illuminate\Validation\ValidationException;
 
 class BookingAvailabilityService
 {
+    public function assertWithinCalendar(Booking $booking): void
+    {
+        $durationMinutes = $booking->starts_at && $booking->ends_at
+            ? $booking->starts_at->diffInMinutes($booking->ends_at)
+            : 0;
+
+        // Manual bookings may differ from the catalog, but must fit in full.
+        if ($durationMinutes <= 0 || floor($durationMinutes) !== (float) $durationMinutes
+            || ! $this->candidateSlotsForDuration($booking->source, $booking->starts_at, (int) $durationMinutes)
+                ->contains(fn (CarbonImmutable $slot): bool => $slot->equalTo($booking->starts_at))) {
+            throw ValidationException::withMessages([
+                'booking' => 'El horario completo debe respetar la apertura, las excepciones y el intervalo entre reservas del origen.',
+            ]);
+        }
+    }
+
     public function assertNoConflict(Booking $booking): void
     {
         $conflict = $this->blockingBookings($booking->service_id)

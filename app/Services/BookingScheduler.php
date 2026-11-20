@@ -321,6 +321,7 @@ class BookingScheduler
         }
         // Pending schedules are proposals; only confirmations reserve availability.
         if ($booking->status === 'confirmada' && $booking->starts_at) {
+            $this->availabilityService->assertWithinCalendar($booking);
             $this->availabilityService->assertNoConflict($booking);
         }
     }

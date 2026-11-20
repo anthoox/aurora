@@ -22,12 +22,14 @@ use Illuminate\Validation\ValidationException;
 use Livewire\Livewire;
 use Mockery;
 use PHPUnit\Framework\Attributes\DataProvider;
+use Tests\Concerns\ConfiguresManualBookingCalendar;
 use Tests\Concerns\CreatesCrmUsers;
 use Tests\Concerns\RebuildsMySqlDatabase;
 use Tests\TestCase;
 
 class PendingBookingManagementTest extends TestCase
 {
+    use ConfiguresManualBookingCalendar;
     use CreatesCrmUsers;
     use RebuildsMySqlDatabase;
 
@@ -45,6 +47,7 @@ class PendingBookingManagementTest extends TestCase
         $this->actingAs($this->createCrmUser('manager'));
         Filament::setCurrentPanel(Filament::getPanel('admin'));
         $this->source = Source::create(['name' => 'Web', 'slug' => 'web', 'api_token' => 'token', 'is_active' => true]);
+        $this->configureManualBookingCalendar($this->source);
         $this->service = Service::create(['name' => 'Consulta']);
         $this->source->services()->attach($this->service, ['is_active' => true, 'duration_minutes' => 45]);
         $calendar = Mockery::mock(GoogleCalendarService::class);

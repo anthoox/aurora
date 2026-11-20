@@ -19,12 +19,14 @@ use Illuminate\Validation\ValidationException;
 use Livewire\Livewire;
 use Mockery;
 use PHPUnit\Framework\Attributes\DataProvider;
+use Tests\Concerns\ConfiguresManualBookingCalendar;
 use Tests\Concerns\CreatesCrmUsers;
 use Tests\Concerns\RebuildsMySqlDatabase;
 use Tests\TestCase;
 
 class InteractionOriginalDataTest extends TestCase
 {
+    use ConfiguresManualBookingCalendar;
     use CreatesCrmUsers;
     use RebuildsMySqlDatabase;
 
@@ -41,6 +43,7 @@ class InteractionOriginalDataTest extends TestCase
         Filament::setCurrentPanel(Filament::getPanel('admin'));
         $this->customer = Customer::create(['first_name' => 'Maria', 'last_name' => 'Garcia', 'email' => 'maria@example.test', 'phone' => '600111222']);
         $this->source = Source::create(['name' => 'Web', 'slug' => 'web', 'api_token' => 'token', 'is_active' => true]);
+        $this->configureManualBookingCalendar($this->source);
         $this->service = Service::create(['name' => 'Servicio solicitado']);
         $this->source->services()->attach($this->service, ['is_active' => true, 'duration_minutes' => 45]);
         $calendar = Mockery::mock(GoogleCalendarService::class);

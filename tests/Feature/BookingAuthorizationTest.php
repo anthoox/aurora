@@ -23,12 +23,14 @@ use Livewire\Livewire;
 use Mockery;
 use PHPUnit\Framework\Attributes\DataProvider;
 use Spatie\Permission\Models\Role;
+use Tests\Concerns\ConfiguresManualBookingCalendar;
 use Tests\Concerns\CreatesCrmUsers;
 use Tests\Concerns\RebuildsMySqlDatabase;
 use Tests\TestCase;
 
 class BookingAuthorizationTest extends TestCase
 {
+    use ConfiguresManualBookingCalendar;
     use CreatesCrmUsers;
     use RebuildsMySqlDatabase;
 
@@ -50,6 +52,7 @@ class BookingAuthorizationTest extends TestCase
         $this->scheduler = app(BookingScheduler::class);
         $this->customer = Customer::create(['first_name' => 'Cliente', 'email' => 'cliente@example.test']);
         $this->source = Source::create(['name' => 'Web', 'slug' => 'web', 'api_token' => 'token', 'is_active' => true]);
+        $this->configureManualBookingCalendar($this->source);
         $this->service = Service::create(['name' => 'Consulta']);
         $this->source->services()->attach($this->service, ['is_active' => true, 'duration_minutes' => 45]);
         $calendar = Mockery::mock(GoogleCalendarService::class);
@@ -131,7 +134,7 @@ class BookingAuthorizationTest extends TestCase
                 $this->assertSame($scheduled, $booking->starts_at !== null);
             }
         }
-        $confirmedData = [...$this->data(true), 'status' => 'confirmada', 'starts_at' => now()->addDays(5), 'ends_at' => now()->addDays(5)->addHour()];
+        $confirmedData = [...$this->data(true), 'status' => 'confirmada', 'starts_at' => now()->addDays(5)->setTime(10, 0), 'ends_at' => now()->addDays(5)->setTime(11, 0)];
         if ($privileged) {
             $this->assertSame('confirmada', $this->scheduler->createManual($confirmedData, $actor)->status);
         } else {
@@ -207,7 +210,7 @@ class BookingAuthorizationTest extends TestCase
         }
         $another = $this->lead();
         $before = $another->getRawOriginal();
-        $data = ['status' => 'confirmada', 'starts_at' => now()->addDays(9), 'ends_at' => now()->addDays(9)->addHour()];
+        $data = ['status' => 'confirmada', 'starts_at' => now()->addDays(9)->setTime(10, 0), 'ends_at' => now()->addDays(9)->setTime(11, 0)];
         if ($privileged) {
             $this->assertSame('confirmada', $this->scheduler->createFromInteraction($another, $data, $actor)->status);
         } else {
@@ -256,7 +259,7 @@ class BookingAuthorizationTest extends TestCase
     public function test_token_integration_and_automatic_completion_do_not_require_a_human_actor(): void
     {
         $date = now()->addDays(5);
-        $this->source->openingHours()->create(['day_of_week' => $date->dayOfWeekIso, 'opens_at' => '09:00', 'closes_at' => '12:00']);
+        $this->source->openingHours()->where('day_of_week', $date->dayOfWeekIso)->firstOrFail()->update(['closes_at' => '12:00']);
         $response = $this->withHeader('X-Aurora-Token', 'token')->postJson('/api/bookings', [
             'first_name' => 'Visitante', 'email' => 'visitante@example.test',
             'service_id' => $this->service->id, 'booking_mode' => 'time_slots',
