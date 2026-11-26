@@ -16,6 +16,7 @@ use App\Models\Source;
 use App\Services\BookingScheduler;
 use App\Services\GoogleCalendarService;
 use Filament\Facades\Filament;
+use Filament\Schemas\Components\Text;
 use Guava\Calendar\ValueObjects\FetchInfo;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Validation\ValidationException;
@@ -93,6 +94,82 @@ class PendingBookingManagementTest extends TestCase
         yield 'pending without schedule' => ['pendiente', false];
         yield 'pending proposal' => ['pendiente', true];
         yield 'confirmed' => ['confirmada', true];
+    }
+
+    public function test_conversion_prefills_only_the_requested_fields_and_keeps_them_editable(): void
+    {
+        foreach (['request_only', 'date_only', 'time_slots'] as $mode) {
+            $lead = $this->lead();
+            $date = now()->addDays(2)->toDateString();
+            $lead->update(['booking_mode' => $mode, 'requested_date' => $date, 'requested_time' => '10:15:00']);
+            $original = $lead->fresh()->getAttributes();
+            $page = Livewire::test(ViewInteraction::class, ['record' => $lead->id])
+                ->mountAction('createBooking')->assertActionDataSet([
+                    'booking_date' => $mode === 'request_only' ? null : $date,
+                    'start_time' => $mode === 'time_slots' ? '10:15' : null,
+                    'duration_minutes' => 45,
+                ]);
+            $page->setActionData([
+                'booking_date' => now()->addDays(3)->toDateString(),
+                'start_time' => '11:00', 'duration_minutes' => 75,
+            ])->callMountedAction()->assertHasNoActionErrors();
+            $booking = $lead->bookings()->sole();
+            $this->assertSame('11:00', $booking->starts_at->format('H:i'));
+            $this->assertSame(75, (int) $booking->starts_at->diffInMinutes($booking->ends_at));
+            $this->assertSame(
+                array_diff_key($original, array_flip(['status', 'updated_at'])),
+                array_diff_key($lead->fresh()->getAttributes(), array_flip(['status', 'updated_at'])),
+            );
+        }
+    }
+
+    public function test_requested_slot_can_be_confirmed_with_the_configured_duration(): void
+    {
+        $this->source->services()->updateExistingPivot($this->service->id, ['duration_minutes' => 75]);
+        $lead = $this->lead();
+        $date = now()->addDays(2)->toDateString();
+        $lead->update(['booking_mode' => 'time_slots', 'requested_date' => $date, 'requested_time' => '10:15']);
+        Livewire::test(ViewInteraction::class, ['record' => $lead->id])
+            ->mountAction('createBooking')->assertActionDataSet(['duration_minutes' => 75])
+            ->setActionData(['status' => 'confirmada'])->callMountedAction()->assertHasNoActionErrors();
+        $booking = $lead->bookings()->sole();
+        $this->assertSame('confirmada', $booking->status);
+        $this->assertSame($date.' 10:15', $booking->starts_at->format('Y-m-d H:i'));
+        $this->assertSame(75, (int) $booking->starts_at->diffInMinutes($booking->ends_at));
+    }
+
+    public function test_date_only_can_be_converted_without_inventing_a_time(): void
+    {
+        $lead = $this->lead();
+        $date = now()->addDays(2)->toDateString();
+        $lead->update(['booking_mode' => 'date_only', 'requested_date' => $date]);
+        Livewire::test(ViewInteraction::class, ['record' => $lead->id])
+            ->mountAction('createBooking')->callMountedAction()->assertHasNoActionErrors();
+        $booking = $lead->bookings()->sole();
+        $this->assertNull($booking->starts_at);
+        $this->assertNull($booking->ends_at);
+        $this->assertSame($date, $booking->requested_date->toDateString());
+    }
+
+    public function test_original_preference_warns_about_past_closed_and_occupied_slots(): void
+    {
+        $lead = $this->lead();
+        $lead->update(['booking_mode' => 'time_slots', 'requested_date' => now()->subDay(), 'requested_time' => '10:00']);
+        Livewire::test(ViewInteraction::class, ['record' => $lead->id])->mountAction('createBooking')
+            ->assertSchemaComponentExists('original_preference_warning', checkComponentUsing: fn (Text $text): bool => str_contains($text->getContent(), 'La preferencia original está en el pasado'));
+        $date = now()->addDays(2)->toDateString();
+        $lead->update(['requested_date' => $date]);
+        $this->source->availabilityExceptions()->create(['date' => $date, 'is_closed' => true, 'is_active' => true]);
+        Livewire::test(ViewInteraction::class, ['record' => $lead->id])->mountAction('createBooking')
+            ->assertSchemaComponentExists('original_preference_warning', checkComponentUsing: fn (Text $text): bool => str_contains($text->getContent(), 'La preferencia original ya no está disponible'));
+        $this->source->availabilityExceptions()->delete();
+        $this->scheduler->confirm($this->booking(['starts_at' => $date.' 10:00', 'ends_at' => $date.' 10:45']), actor: $this->bookingActor());
+        Livewire::test(ViewInteraction::class, ['record' => $lead->id])->mountAction('createBooking')
+            ->assertSchemaComponentExists('original_preference_warning', checkComponentUsing: fn (Text $text): bool => str_contains($text->getContent(), 'La preferencia original ya no está disponible'))
+            ->assertActionDataSet(['booking_date' => $date, 'start_time' => '10:00'])
+            ->setActionData(['status' => 'confirmada'])
+            ->callMountedAction()->assertNotified('No se pudo guardar la reserva');
+        $this->assertFalse($lead->bookings()->exists());
     }
 
     #[DataProvider('conversions')]

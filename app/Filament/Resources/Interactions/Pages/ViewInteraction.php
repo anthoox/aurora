@@ -6,6 +6,7 @@ use App\Filament\Concerns\HandlesBookingValidation;
 use App\Filament\Resources\Bookings\BookingResource;
 use App\Filament\Resources\Interactions\InteractionResource;
 use App\Filament\Schemas\BookingCalendarOverride;
+use App\Filament\Schemas\InteractionBookingPrefill;
 use App\Models\Booking;
 use App\Models\Interaction;
 use App\Services\BookingScheduler;
@@ -15,6 +16,7 @@ use Filament\Actions\EditAction;
 use Filament\Forms\Components\DatePicker;
 use Filament\Forms\Components\Select;
 use Filament\Forms\Components\Textarea;
+use Filament\Forms\Components\TextInput;
 use Filament\Forms\Components\TimePicker;
 use Filament\Resources\Pages\ViewRecord;
 use Filament\Schemas\Components\Utilities\Get;
@@ -52,7 +54,11 @@ class ViewInteraction extends ViewRecord
                 ->label('Crear reserva')
                 ->icon('heroicon-o-calendar-days')
                 ->color('primary')
+                ->fillForm(fn (): array => InteractionBookingPrefill::data($this->record))
                 ->form([
+                    Text::make(fn (): string => InteractionBookingPrefill::warning($this->record) ?? '')
+                        ->key('original_preference_warning')
+                        ->color('warning'),
                     DatePicker::make('booking_date')
                         ->label('Fecha propuesta o definitiva')
                         ->native(false)
@@ -64,20 +70,12 @@ class ViewInteraction extends ViewRecord
                         ->label('Hora de inicio')
                         ->seconds(false)
                         ->live()
-                        ->required(fn (Get $get): bool => $get('status') === 'confirmada' || filled($get('booking_date'))),
+                        ->required(fn (Get $get): bool => $get('status') === 'confirmada'
+                            || (filled($get('booking_date')) && $this->record->booking_mode !== 'date_only')),
 
-                    Select::make('duration_minutes')
-                        ->label('DuraciÃƒÂ³n')
-                        ->options([
-                            30 => '30 minutos',
-                            45 => '45 minutos',
-                            60 => '1 hora',
-                            90 => '90 minutos',
-                            120 => '2 horas',
-                            180 => '3 horas',
-                            240 => '4 horas',
-                            300 => '5 horas',
-                        ])
+                    TextInput::make('duration_minutes')
+                        ->label('Duración en minutos')
+                        ->numeric()->integer()->minValue(1)
                         ->default(60)
                         ->required(fn (Get $get): bool => $get('status') === 'confirmada' || filled($get('start_time'))),
 
