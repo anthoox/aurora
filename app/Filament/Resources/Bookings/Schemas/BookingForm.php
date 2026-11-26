@@ -2,6 +2,7 @@
 
 namespace App\Filament\Resources\Bookings\Schemas;
 
+use App\Filament\Schemas\BookingCalendarOverride;
 use App\Models\Booking;
 use App\Models\Service;
 use Filament\Forms\Components\DatePicker;
@@ -10,6 +11,7 @@ use Filament\Forms\Components\Textarea;
 use Filament\Forms\Components\TextInput;
 use Filament\Forms\Components\TimePicker;
 use Filament\Schemas\Components\Section;
+use Filament\Schemas\Components\Utilities\Set;
 use Filament\Schemas\Schema;
 use Illuminate\Support\Facades\Gate;
 
@@ -48,6 +50,7 @@ class BookingForm
                             ->afterStateUpdated(fn ($set) => $set('service_id', null)),
 
                         Select::make('service_id')
+                            ->live()
                             ->label('Servicio')
                             ->options(function ($get) {
                                 $sourceId = $get('source_id');
@@ -114,6 +117,7 @@ class BookingForm
                 Section::make('Fecha y estado')
                     ->schema([
                         DatePicker::make('booking_date')
+                            ->live()
                             ->label('Fecha')
                             ->native(false)
                             ->minDate(fn ($record) => $record ? null : today())
@@ -126,6 +130,7 @@ class BookingForm
                             }),
 
                         TimePicker::make('start_time')
+                            ->live()
                             ->label('Hora inicio')
                             ->seconds(false)
                             ->afterStateHydrated(function ($component, $record) {
@@ -133,6 +138,7 @@ class BookingForm
                             }),
 
                         TextInput::make('duration_minutes')
+                            ->live(onBlur: true)
                             ->label('Duración en minutos')
                             ->numeric()->integer()->minValue(1)
                             ->default(60)
@@ -158,7 +164,10 @@ class BookingForm
                                 return $options;
                             })
                             ->default('pendiente')
+                            ->live()
+                            ->afterStateUpdated(fn (Set $set) => BookingCalendarOverride::reset($set))
                             ->required(),
+                        ...BookingCalendarOverride::components(),
                     ])
                     ->columns(3),
 

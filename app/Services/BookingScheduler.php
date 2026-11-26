@@ -17,6 +17,7 @@ use Illuminate\Contracts\Auth\Access\Gate as GateContract;
 use Illuminate\Database\UniqueConstraintViolationException;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Gate;
+use Illuminate\Support\Facades\Validator;
 use Illuminate\Validation\ValidationException;
 
 class BookingScheduler
@@ -136,7 +137,7 @@ class BookingScheduler
         }, 3);
     }
 
-    public function scheduleAndConfirm(Booking $booking, CarbonInterface $startsAt, int $durationMinutes, ?User $actor = null): Booking
+    public function scheduleAndConfirm(Booking $booking, CarbonInterface $startsAt, int $durationMinutes, ?User $actor = null, ?string $calendarOverrideReason = null): Booking
     {
         $gate = $this->manualGate($actor);
         $gate->authorize('confirmBooking', $booking);
@@ -149,14 +150,14 @@ class BookingScheduler
             'starts_at' => $startsAt,
             'ends_at' => $startsAt->copy()->addMinutes($durationMinutes),
             'status' => 'confirmada',
-        ], $actor);
+        ], $actor, $calendarOverrideReason);
     }
 
-    public function confirm(Booking $booking, ?User $actor = null): Booking
+    public function confirm(Booking $booking, ?User $actor = null, ?string $calendarOverrideReason = null): Booking
     {
         $this->manualGate($actor)->authorize('confirmBooking', $booking);
 
-        return $this->updateManual($booking, ['status' => 'confirmada'], $actor);
+        return $this->updateManual($booking, ['status' => 'confirmada'], $actor, $calendarOverrideReason);
     }
 
     /** Translate form fields without changing the originally requested date. */
@@ -182,39 +183,43 @@ class BookingScheduler
         return $data;
     }
 
-    public function createManual(array $data, ?User $actor = null): Booking
+    public function createManual(array $data, ?User $actor = null, ?string $calendarOverrideReason = null): Booking
     {
         $this->authorizeManualCreation($data, $actor);
         if (isset($data['interaction_id'])) {
             throw new AuthorizationException('Utiliza la conversion desde la interaccion.');
         }
 
-        return $this->storeManualBooking($data, $actor);
+        return $this->storeManualBooking($data, $actor, $calendarOverrideReason);
     }
 
     /** Shared persistence, reachable only after authorization of a manual entry point. */
-    private function storeManualBooking(array $data, User $actor): Booking
+    private function storeManualBooking(array $data, User $actor, ?string $calendarOverrideReason = null): Booking
     {
-        return DB::transaction(function () use ($data, $actor): Booking {
+        return DB::transaction(function () use ($data, $actor, $calendarOverrideReason): Booking {
             $this->lockServices([$data['service_id'] ?? null]);
             $this->authorizeManualCreation($data, $actor);
             $booking = new Booking(array_replace([
                 'booking_mode' => 'time_slots', 'availability_policy' => 'blocking', 'status' => 'pendiente',
             ], $data));
-            $this->validateManual($booking, true);
+            $this->validateManual($booking, true, $actor, $calendarOverrideReason);
             $booking->save();
+            if ($calendarOverrideReason !== null) {
+                $this->recordCalendarOverride($booking, $actor, $calendarOverrideReason,
+                    $booking->interaction_id ? 'create_from_interaction' : 'create', null);
+            }
 
             return $booking;
         }, 3);
     }
 
-    public function updateManual(Booking $booking, array $data, ?User $actor = null): Booking
+    public function updateManual(Booking $booking, array $data, ?User $actor = null, ?string $calendarOverrideReason = null): Booking
     {
         $gate = $this->manualGate($actor);
         $gate->authorize('update', $booking);
         $this->assertManualFields($data);
 
-        return DB::transaction(function () use ($booking, $data, $actor): Booking {
+        return DB::transaction(function () use ($booking, $data, $actor, $calendarOverrideReason): Booking {
             $locked = $this->lockBooking($booking, $data['service_id'] ?? $booking->service_id);
             $gate = $this->manualGate($actor);
             $gate->authorize('update', $locked);
@@ -231,6 +236,7 @@ class BookingScheduler
                     throw ValidationException::withMessages(['booking' => 'La reserva ha cambiado. Recarga la página antes de continuar.']);
                 }
             }
+            $before = $calendarOverrideReason !== null ? $this->calendarOverrideSnapshot($locked) : null;
             $locked->fill($data);
             $gate->authorize('update', $locked);
             if ($locked->isDirty('customer_id')) {
@@ -251,8 +257,14 @@ class BookingScheduler
                 $gate->authorize('rescheduleBooking', $locked);
             }
             $schedulingChanged = $locked->isDirty(['status', 'service_id', 'source_id', 'starts_at', 'ends_at', 'customer_id', 'booking_mode', 'availability_policy']);
-            $this->validateManual($locked, $schedulingChanged);
+            $this->validateManual($locked, $schedulingChanged, $actor, $calendarOverrideReason);
+            $operation = $locked->isDirty('status')
+                ? ($locked->isDirty(['starts_at', 'ends_at', 'source_id', 'service_id']) ? 'schedule_and_confirm' : 'confirm')
+                : 'reschedule';
             $locked->save();
+            if ($calendarOverrideReason !== null) {
+                $this->recordCalendarOverride($locked, $actor, $calendarOverrideReason, $operation, $before);
+            }
 
             return $locked;
         }, 3);
@@ -280,8 +292,20 @@ class BookingScheduler
         return $locked;
     }
 
-    private function validateManual(Booking $booking, bool $schedulingChanged): void
+    private function validateManual(Booking $booking, bool $schedulingChanged, ?User $actor = null, ?string $calendarOverrideReason = null): void
     {
+        if ($calendarOverrideReason !== null) {
+            $this->manualGate($actor)->authorize('overrideBookingCalendar', $booking);
+            Validator::make(['calendar_override_reason' => trim($calendarOverrideReason)], [
+                'calendar_override_reason' => ['required', 'string', 'max:1000'],
+            ])->validate();
+            if (! $schedulingChanged || $booking->status !== 'confirmada') {
+                throw ValidationException::withMessages([
+                    'calendar_override_reason' => 'La excepción requiere una confirmación o reprogramación efectiva.',
+                ]);
+            }
+        }
+
         if (! in_array($booking->status, ['pendiente', 'confirmada', 'cancelada', 'realizada'], true)) {
             throw ValidationException::withMessages(['status' => 'Estado no válido.']);
         }
@@ -320,18 +344,54 @@ class BookingScheduler
             throw BookingAlreadyExistsException::create();
         }
         // Pending schedules are proposals; only confirmations reserve availability.
-        if ($booking->status === 'confirmada' && $booking->starts_at) {
-            $this->availabilityService->assertWithinCalendar($booking);
+        if ($booking->status === 'confirmada') {
+            if ($calendarOverrideReason === null) {
+                $this->availabilityService->assertWithinCalendar($booking);
+            } elseif ($this->availabilityService->isWithinCalendar($booking)) {
+                throw ValidationException::withMessages([
+                    'calendar_override_reason' => 'El horario ya respeta el calendario; no necesita una excepción.',
+                ]);
+            }
             $this->availabilityService->assertNoConflict($booking);
         }
     }
 
-    public function createFromInteraction(Interaction $interaction, array $data, ?User $actor = null): Booking
+    private function calendarOverrideSnapshot(Booking $booking): array
+    {
+        return [
+            'source_id' => $booking->source_id,
+            'service_id' => $booking->service_id,
+            'status' => $booking->status,
+            'starts_at' => $booking->starts_at?->toIso8601String(),
+            'ends_at' => $booking->ends_at?->toIso8601String(),
+        ];
+    }
+
+    private function recordCalendarOverride(Booking $booking, User $actor, string $reason, string $operation, ?array $before): void
+    {
+        $event = $booking->events()->create([
+            'user_id' => $actor->id,
+            'type' => 'calendar_override',
+            'description' => 'Excepción de calendario autorizada',
+            'metadata' => [
+                'actor_name' => $actor->fresh()->name,
+                'reason' => trim($reason),
+                'operation' => $operation,
+                'before' => $before,
+                'after' => $this->calendarOverrideSnapshot($booking),
+            ],
+        ]);
+        if (! $event->exists) {
+            throw new \RuntimeException('No se pudo registrar la autorización de calendario.');
+        }
+    }
+
+    public function createFromInteraction(Interaction $interaction, array $data, ?User $actor = null, ?string $calendarOverrideReason = null): Booking
     {
         $this->manualGate($actor)->authorize('createPendingBooking', $interaction);
         $this->authorizeManualCreation($data, $actor);
 
-        return DB::transaction(function () use ($interaction, $data, $actor): Booking {
+        return DB::transaction(function () use ($interaction, $data, $actor, $calendarOverrideReason): Booking {
             $this->lockServices([$interaction->service_id]);
             $lead = Interaction::query()->whereKey($interaction->id)->lockForUpdate()->firstOrFail();
             if ($lead->service_id !== $interaction->service_id || ! $lead->canBeEdited()
@@ -347,7 +407,7 @@ class BookingScheduler
                     throw new AuthorizationException('No se pueden reasignar datos de la interaccion.');
                 }
             }
-            $booking = $this->storeManualBooking(array_replace($data, $boundData), $actor);
+            $booking = $this->storeManualBooking(array_replace($data, $boundData), $actor, $calendarOverrideReason);
             if (in_array($lead->status, ['nuevo', 'contactado'], true)) {
                 $lead->update(['status' => 'reservado']);
             }

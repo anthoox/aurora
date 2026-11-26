@@ -15,18 +15,40 @@ class BookingAvailabilityService
 {
     public function assertWithinCalendar(Booking $booking): void
     {
-        $durationMinutes = $booking->starts_at && $booking->ends_at
-            ? $booking->starts_at->diffInMinutes($booking->ends_at)
-            : 0;
-
-        // Manual bookings may differ from the catalog, but must fit in full.
-        if ($durationMinutes <= 0 || floor($durationMinutes) !== (float) $durationMinutes
-            || ! $this->candidateSlotsForDuration($booking->source, $booking->starts_at, (int) $durationMinutes)
-                ->contains(fn (CarbonImmutable $slot): bool => $slot->equalTo($booking->starts_at))) {
+        if (! $this->isWithinCalendar($booking)) {
             throw ValidationException::withMessages([
                 'booking' => 'El horario completo debe respetar la apertura, las excepciones y el intervalo entre reservas del origen.',
             ]);
         }
+    }
+
+    public function assertValidSchedule(Booking $booking): void
+    {
+        $durationMinutes = $booking->starts_at && $booking->ends_at
+            ? $booking->starts_at->diffInMinutes($booking->ends_at)
+            : 0;
+
+        if ($durationMinutes <= 0 || floor($durationMinutes) !== (float) $durationMinutes) {
+            throw ValidationException::withMessages([
+                'booking' => 'Indica inicio y fin con una duración positiva en minutos completos.',
+            ]);
+        }
+
+        if ($booking->starts_at->lessThanOrEqualTo(CarbonImmutable::now(config('app.timezone')))) {
+            throw ValidationException::withMessages([
+                'start_time' => 'El horario debe ser posterior al momento actual.',
+            ]);
+        }
+    }
+
+    public function isWithinCalendar(Booking $booking): bool
+    {
+        // These rules are mandatory even when the calendar is overridden.
+        $this->assertValidSchedule($booking);
+
+        return $this->candidateSlotsForDuration(
+            $booking->source, $booking->starts_at, (int) $booking->starts_at->diffInMinutes($booking->ends_at),
+        )->contains(fn (CarbonImmutable $slot): bool => $slot->equalTo($booking->starts_at));
     }
 
     public function assertNoConflict(Booking $booking): void

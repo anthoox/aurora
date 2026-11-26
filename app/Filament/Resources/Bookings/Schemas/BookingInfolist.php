@@ -3,6 +3,7 @@
 namespace App\Filament\Resources\Bookings\Schemas;
 
 use App\Models\Booking;
+use App\Models\BookingEvent;
 use Filament\Infolists\Components\RepeatableEntry;
 use Filament\Infolists\Components\TextEntry;
 use Filament\Schemas\Components\Section;
@@ -182,6 +183,41 @@ class BookingInfolist
                                     ->formatStateUsing(fn (mixed $state): string => is_bool($state)
                                         ? ($state ? 'Sí' : 'No')
                                         : (string) $state),
+                            ])
+                            ->columns(2),
+                    ]),
+
+                Section::make('Excepciones de calendario')
+                    ->visible(fn (Booking $record): bool => $record->events()->where('type', 'calendar_override')->exists())
+                    ->schema([
+                        RepeatableEntry::make('calendar_overrides')
+                            ->hiddenLabel()
+                            ->state(fn (Booking $record): array => $record->events()
+                                ->where('type', 'calendar_override')->with('user')->orderByDesc('id')->get()
+                                ->map(fn (BookingEvent $event): array => [
+                                    'created_at' => $event->created_at,
+                                    'responsible' => $event->metadata['actor_name'] ?? $event->user?->name ?? 'Usuario eliminado',
+                                    'reason' => $event->metadata['reason'] ?? null,
+                                    'operation' => match ($event->metadata['operation'] ?? null) {
+                                        'confirm' => 'Confirmación',
+                                        'schedule_and_confirm' => 'Asignación de horario y confirmación',
+                                        'reschedule' => 'Reprogramación',
+                                        'create' => 'Creación de reserva confirmada',
+                                        'create_from_interaction' => 'Conversión desde solicitud',
+                                        default => 'Operación no registrada',
+                                    },
+                                    'before' => $event->metadata['before'] ?? [],
+                                    'after' => $event->metadata['after'] ?? [],
+                                ])->all())
+                            ->schema([
+                                TextEntry::make('created_at')->label('Fecha de autorización')->dateTime('d/m/Y H:i T'),
+                                TextEntry::make('responsible')->label('Responsable'),
+                                TextEntry::make('operation')->label('Operación'),
+                                TextEntry::make('reason')->label('Motivo')->placeholder('No registrado')->columnSpanFull(),
+                                TextEntry::make('before.starts_at')->label('Inicio anterior')->dateTime('d/m/Y H:i T')->placeholder('Sin horario previo'),
+                                TextEntry::make('before.ends_at')->label('Fin anterior')->dateTime('d/m/Y H:i T')->placeholder('Sin horario previo'),
+                                TextEntry::make('after.starts_at')->label('Nuevo inicio')->dateTime('d/m/Y H:i T')->placeholder('No registrado'),
+                                TextEntry::make('after.ends_at')->label('Nuevo fin')->dateTime('d/m/Y H:i T')->placeholder('No registrado'),
                             ])
                             ->columns(2),
                     ]),

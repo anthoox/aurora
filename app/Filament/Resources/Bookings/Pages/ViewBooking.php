@@ -4,6 +4,7 @@ namespace App\Filament\Resources\Bookings\Pages;
 
 use App\Filament\Concerns\HandlesBookingValidation;
 use App\Filament\Resources\Bookings\BookingResource;
+use App\Filament\Schemas\BookingCalendarOverride;
 use App\Services\BookingScheduler;
 use Carbon\Carbon;
 use Filament\Actions\Action;
@@ -30,10 +31,15 @@ class ViewBooking extends ViewRecord
                 ->icon('heroicon-o-check-circle')
                 ->color('success')
                 ->requiresConfirmation()
+                ->form(BookingCalendarOverride::components(alwaysConfirming: true))
                 ->visible(fn (): bool => $this->record->status === 'pendiente'
                     && $this->record->starts_at && $this->record->ends_at)
-                ->action(function (): void {
-                    $this->runBookingOperation(fn () => app(BookingScheduler::class)->confirm($this->record, actor: auth()->user()));
+                ->action(function (array $data): void {
+                    $reason = BookingCalendarOverride::takeReason($data, alwaysConfirming: true,
+                        rawState: $this->getMountedActionSchema()->getRawState());
+                    $this->runBookingOperation(fn () => app(BookingScheduler::class)->confirm(
+                        $this->record, actor: auth()->user(), calendarOverrideReason: $reason,
+                    ));
                     Notification::make()->title('Solicitud confirmada')->success()->send();
                     $this->redirect(BookingResource::getUrl('view', ['record' => $this->record]));
                 }),
@@ -68,8 +74,11 @@ class ViewBooking extends ViewRecord
                             ? (int) $this->record->starts_at->diffInMinutes($this->record->ends_at)
                             : 60)
                         ->required(),
+                    ...BookingCalendarOverride::components(alwaysConfirming: true),
                 ])
                 ->action(function (array $data): void {
+                    $reason = BookingCalendarOverride::takeReason($data, alwaysConfirming: true,
+                        rawState: $this->getMountedActionSchema()->getRawState());
                     $startsAt = Carbon::parse($data['booking_date'].' '.$data['start_time']);
 
                     $this->runBookingOperation(fn () => app(BookingScheduler::class)->scheduleAndConfirm(
@@ -77,6 +86,7 @@ class ViewBooking extends ViewRecord
                         $startsAt,
                         (int) $data['duration_minutes'],
                         actor: auth()->user(),
+                        calendarOverrideReason: $reason,
                     ));
 
                     Notification::make()

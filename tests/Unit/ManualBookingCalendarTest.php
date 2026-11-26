@@ -77,6 +77,42 @@ class ManualBookingCalendarTest extends TestCase
         ], false];
     }
 
+    public static function invalidSchedules(): iterable
+    {
+        yield 'missing schedule' => [null, null];
+        yield 'missing end' => ['2026-11-23 10:00:00', null];
+        yield 'missing start' => [null, '2026-11-23 11:00:00'];
+        yield 'zero duration' => ['2026-11-23 10:00:00', '2026-11-23 10:00:00'];
+        yield 'negative duration' => ['2026-11-23 11:00:00', '2026-11-23 10:00:00'];
+        yield 'fractional minute' => ['2026-11-23 10:00:00', '2026-11-23 10:00:30'];
+        yield 'past' => ['2026-11-19 10:00:00', '2026-11-19 11:00:00'];
+        yield 'exactly now' => ['2026-11-20 08:00:00', '2026-11-20 09:00:00'];
+    }
+
+    #[DataProvider('invalidSchedules')]
+    public function test_calendar_check_cannot_bypass_mandatory_schedule_rules(?string $start, ?string $end): void
+    {
+        $booking = new class extends Booking
+        {
+            protected $dateFormat = 'Y-m-d H:i:s';
+        };
+        $booking->setRawAttributes(['starts_at' => $start, 'ends_at' => $end]);
+        // No source is loaded: invalid schedules fail before calendar queries.
+        $this->expectException(ValidationException::class);
+        (new BookingAvailabilityService)->isWithinCalendar($booking);
+    }
+
+    public function test_mandatory_schedule_validation_does_not_require_a_calendar(): void
+    {
+        $booking = new class extends Booking
+        {
+            protected $dateFormat = 'Y-m-d H:i:s';
+        };
+        $booking->setRawAttributes(['starts_at' => '2026-11-23 23:10:00', 'ends_at' => '2026-11-24 00:10:00']);
+        (new BookingAvailabilityService)->assertValidSchedule($booking);
+        $this->assertFalse($booking->relationLoaded('source'));
+    }
+
     #[DataProvider('calendarCases')]
     public function test_real_duration_respects_the_effective_calendar(string $time, float $minutes, array $exceptions, bool $valid, int $slotInterval = 15): void
     {

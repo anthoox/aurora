@@ -4,6 +4,7 @@ namespace App\Filament\Resources\Bookings\Pages;
 
 use App\Filament\Concerns\HandlesBookingValidation;
 use App\Filament\Resources\Bookings\BookingResource;
+use App\Filament\Schemas\BookingCalendarOverride;
 use App\Services\BookingScheduler;
 use Filament\Actions\DeleteAction;
 use Filament\Actions\ViewAction;
@@ -43,7 +44,21 @@ class EditBooking extends EditRecord
     protected function handleRecordUpdate(Model $record, array $data): Model
     {
         $scheduler = app(BookingScheduler::class);
+        if (! BookingCalendarOverride::changesSchedule($data, $record)) {
+            // A choice left in the form must not authorize a notes-only update.
+            unset($data['authorize_calendar_override'], $data['calendar_override_reason']);
+        }
+        $reason = BookingCalendarOverride::takeReason($data);
 
-        return $this->runBookingOperation(fn () => $scheduler->updateManual($record, $scheduler->formData($data, $record), actor: auth()->user()));
+        return $this->runBookingOperation(fn () => $scheduler->updateManual(
+            $record, $scheduler->formData($data, $record), actor: auth()->user(), calendarOverrideReason: $reason,
+        ));
+    }
+
+    protected function afterSave(): void
+    {
+        $this->record->refresh();
+        $this->data['authorize_calendar_override'] = false;
+        $this->data['calendar_override_reason'] = null;
     }
 }

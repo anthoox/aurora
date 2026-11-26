@@ -32,6 +32,7 @@ class EventsRelationManager extends RelationManager
                         'participants_changed' => 'Participantes',
                         'language_changed' => 'Idioma',
                         'level_changed' => 'Nivel',
+                        'calendar_override' => 'Excepción de calendario',
                         default => $state,
                     }),
 

@@ -5,6 +5,7 @@ namespace App\Filament\Resources\Interactions\Pages;
 use App\Filament\Concerns\HandlesBookingValidation;
 use App\Filament\Resources\Bookings\BookingResource;
 use App\Filament\Resources\Interactions\InteractionResource;
+use App\Filament\Schemas\BookingCalendarOverride;
 use App\Models\Booking;
 use App\Models\Interaction;
 use App\Services\BookingScheduler;
@@ -17,6 +18,7 @@ use Filament\Forms\Components\Textarea;
 use Filament\Forms\Components\TimePicker;
 use Filament\Resources\Pages\ViewRecord;
 use Filament\Schemas\Components\Utilities\Get;
+use Filament\Schemas\Components\Utilities\Set;
 use Filament\Schemas\Components\Text;
 use Illuminate\Support\Facades\Gate;
 use Illuminate\Validation\ValidationException;
@@ -86,7 +88,10 @@ class ViewInteraction extends ViewRecord
                             : ['pendiente' => 'Pendiente'])
                         ->default('pendiente')
                         ->live()
+                        ->afterStateUpdated(fn (Set $set) => BookingCalendarOverride::reset($set))
                         ->required(),
+
+                    ...BookingCalendarOverride::components(),
 
                     Textarea::make('notes')
                         ->label('Notas internas')
@@ -100,7 +105,10 @@ class ViewInteraction extends ViewRecord
                 )
                 ->action(function (array $data): void {
                     $scheduler = app(BookingScheduler::class);
-                    $this->runBookingOperation(fn () => $scheduler->createFromInteraction($this->record, $scheduler->formData($data), actor: auth()->user()));
+                    $reason = BookingCalendarOverride::takeReason($data, rawState: $this->getMountedActionSchema()->getRawState());
+                    $this->runBookingOperation(fn () => $scheduler->createFromInteraction(
+                        $this->record, $scheduler->formData($data), actor: auth()->user(), calendarOverrideReason: $reason,
+                    ));
 
                 }),
 

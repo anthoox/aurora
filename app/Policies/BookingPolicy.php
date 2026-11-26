@@ -44,6 +44,11 @@ class BookingPolicy extends CrmPolicy
         return $this->allowsManagement($user, CrmPermissions::CANCEL_BOOKING);
     }
 
+    public function overrideBookingCalendar(User $user): bool
+    {
+        return $this->allowsManagement($user, CrmPermissions::OVERRIDE_BOOKING_CALENDAR);
+    }
+
     public function reassignCustomer(User $user): bool
     {
         return false;
