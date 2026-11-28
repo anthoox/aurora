@@ -248,9 +248,19 @@ class PendingBookingManagementTest extends TestCase
         ]);
         $page = Livewire::test(ViewBooking::class, ['record' => $booking->id])->assertActionVisible('scheduleAndConfirm');
         if ($scheduled) {
-            $page->assertActionVisible('confirmRequest');
+            $page->assertActionVisible('confirmRequest')
+                ->assertActionHasLabel('confirmRequest', 'Confirmar reserva')
+                ->assertActionHasLabel('scheduleAndConfirm', 'Modificar horario y confirmar');
         } else {
-            $page->assertActionHidden('confirmRequest');
+            $page->assertActionHidden('confirmRequest')
+                ->assertActionHasLabel('scheduleAndConfirm', 'Confirmar reserva')
+                ->mountAction('scheduleAndConfirm')
+                ->assertActionDataSet(['booking_date' => $mode === 'request_only' ? null : $date, 'start_time' => null, 'duration_minutes' => 60])
+                ->callMountedAction()
+                ->assertHasActionErrors(['start_time' => 'required']);
+            $this->assertSame('pendiente', $booking->fresh()->status);
+            $this->assertNull($booking->fresh()->starts_at);
+            $page->unmountAction();
         }
         $page->callAction('scheduleAndConfirm', data: [
             'booking_date' => now()->addDays(3)->toDateString(), 'start_time' => '11:15', 'duration_minutes' => 75,
@@ -273,7 +283,8 @@ class PendingBookingManagementTest extends TestCase
                     'booking_date' => $start->toDateString(), 'start_time' => '10:15', 'duration_minutes' => 75,
                 ]);
             Livewire::test(ViewBooking::class, ['record' => $booking->id])
-                ->callAction('confirmRequest')->assertHasNoActionErrors();
+                ->callAction('confirmRequest')->assertHasNoActionErrors()
+                ->assertNotified('Reserva confirmada');
             $this->assertSame('confirmada', $booking->fresh()->status);
             $this->assertEquals($booking->starts_at, $booking->fresh()->starts_at);
             $this->assertEquals($booking->ends_at, $booking->fresh()->ends_at);

@@ -157,7 +157,7 @@ class BookingCalendarOverrideActionsTest extends TestCase
     public function test_direct_creation_of_a_confirmed_booking_passes_the_override(): void
     {
         Livewire::test(CreateBooking::class)
-            ->assertFormSet(['authorize_calendar_override' => false])
+            ->assertFormSet(['status' => 'pendiente', 'authorize_calendar_override' => false])
             ->assertFormFieldHidden('authorize_calendar_override')
             ->fillForm([
                 'customer_id' => $this->customer->id, 'source_id' => $this->source->id, 'service_id' => $this->service->id,

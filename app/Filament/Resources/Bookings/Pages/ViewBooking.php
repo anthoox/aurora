@@ -27,7 +27,7 @@ class ViewBooking extends ViewRecord
         return [
             Action::make('confirmRequest')
                 ->authorize(fn (): bool => Gate::allows('confirmBooking', $this->record))
-                ->label('Confirmar solicitud')
+                ->label('Confirmar reserva')
                 ->icon('heroicon-o-check-circle')
                 ->color('success')
                 ->requiresConfirmation()
@@ -40,13 +40,13 @@ class ViewBooking extends ViewRecord
                     $this->runBookingOperation(fn () => app(BookingScheduler::class)->confirm(
                         $this->record, actor: auth()->user(), calendarOverrideReason: $reason,
                     ));
-                    Notification::make()->title('Solicitud confirmada')->success()->send();
+                    Notification::make()->title('Reserva confirmada')->success()->send();
                     $this->redirect(BookingResource::getUrl('view', ['record' => $this->record]));
                 }),
             Action::make('scheduleAndConfirm')
                 ->authorize(fn (): bool => Gate::allows('confirmBooking', $this->record)
                     && Gate::allows('rescheduleBooking', $this->record))
-                ->label(fn (): string => $this->record->starts_at ? 'Modificar horario y confirmar' : 'Asignar horario y confirmar')
+                ->label(fn (): string => $this->record->starts_at ? 'Modificar horario y confirmar' : 'Confirmar reserva')
                 ->icon('heroicon-o-calendar-days')
                 ->color('success')
                 ->visible(fn (): bool => $this->record->status === 'pendiente')
