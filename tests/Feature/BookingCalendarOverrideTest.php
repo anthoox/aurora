@@ -44,6 +44,8 @@ class BookingCalendarOverrideTest extends TestCase
     protected function setUp(): void
     {
         parent::setUp();
+        // Keep calendar exception scenarios independent of the notice deadline.
+        $this->travelTo(now()->startOfDay());
         $this->admin = $this->createCrmUser('admin');
         $this->source = Source::create(['name' => 'Web', 'slug' => 'override-test', 'api_token' => 'override-token', 'is_active' => true]);
         $this->configureManualBookingCalendar($this->source);

@@ -45,6 +45,8 @@ class PendingBookingManagementTest extends TestCase
     protected function setUp(): void
     {
         parent::setUp();
+        // Scheduled fixtures two days ahead must not depend on the current wall clock.
+        $this->travelTo(now()->startOfDay());
         $this->actingAs($this->createCrmUser('manager'));
         Filament::setCurrentPanel(Filament::getPanel('admin'));
         $this->source = Source::create(['name' => 'Web', 'slug' => 'web', 'api_token' => 'token', 'is_active' => true]);

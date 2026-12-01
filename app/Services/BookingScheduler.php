@@ -256,6 +256,7 @@ class BookingScheduler
             if ($locked->isDirty(['starts_at', 'ends_at', 'service_id', 'source_id', 'booking_mode', 'availability_policy'])) {
                 $gate->authorize('rescheduleBooking', $locked);
             }
+            $this->validateChangeNotice($locked);
             $schedulingChanged = $locked->isDirty(['status', 'service_id', 'source_id', 'starts_at', 'ends_at', 'customer_id', 'booking_mode', 'availability_policy']);
             $this->validateManual($locked, $schedulingChanged, $actor, $calendarOverrideReason);
             $operation = $locked->isDirty('status')
@@ -268,6 +269,34 @@ class BookingScheduler
 
             return $locked;
         }, 3);
+    }
+
+    private function validateChangeNotice(Booking $booking): void
+    {
+        if ($booking->getOriginal('status') !== 'confirmada') {
+            return;
+        }
+
+        $rescheduling = $booking->isDirty(['starts_at', 'ends_at', 'service_id', 'source_id', 'booking_mode', 'availability_policy']);
+        $cancelling = $booking->isDirty('status') && $booking->status === 'cancelada';
+        if (! $rescheduling && ! $cancelling) {
+            return;
+        }
+
+        $settings = app(BookingSettingsService::class)->current(lock: true);
+        $originalStart = CarbonImmutable::instance($booking->getOriginal('starts_at'))->utc();
+        $now = CarbonImmutable::now('UTC');
+        foreach ([
+            [$rescheduling, 'reschedule_notice_hours', 'start_time', 'reprogramar'],
+            [$cancelling, 'cancellation_notice_hours', 'status', 'cancelar'],
+        ] as [$changing, $key, $field, $operation]) {
+            $hours = $settings[$key];
+            if ($changing && $hours > 0 && $now->greaterThan($originalStart->subHours($hours))) {
+                throw ValidationException::withMessages([
+                    $field => "Para {$operation} una reserva confirmada se requieren al menos {$hours} horas de antelación respecto a su inicio original.",
+                ]);
+            }
+        }
     }
 
     private function lockServices(array $ids): void

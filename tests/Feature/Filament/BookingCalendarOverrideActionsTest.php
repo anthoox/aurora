@@ -45,6 +45,8 @@ class BookingCalendarOverrideActionsTest extends TestCase
     protected function setUp(): void
     {
         parent::setUp();
+        // Keep calendar exception scenarios independent of the notice deadline.
+        $this->travelTo(now()->startOfDay());
         $this->admin = $this->createCrmUser('admin');
         $this->actingAs($this->admin);
         Filament::setCurrentPanel(Filament::getPanel('admin'));

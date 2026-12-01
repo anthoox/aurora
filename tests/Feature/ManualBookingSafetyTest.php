@@ -41,6 +41,8 @@ class ManualBookingSafetyTest extends TestCase
     protected function setUp(): void
     {
         parent::setUp();
+        // Calendar fixtures two days ahead must remain outside the 48-hour notice window.
+        $this->travelTo(now()->startOfDay());
         $this->source = Source::create(['name' => 'Web', 'slug' => 'web', 'api_token' => 'token', 'is_active' => true]);
         $this->configureManualBookingCalendar($this->source);
         $this->service = Service::create(['name' => 'Consulta']);

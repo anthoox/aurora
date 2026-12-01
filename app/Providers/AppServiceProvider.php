@@ -35,6 +35,8 @@ class AppServiceProvider extends ServiceProvider
         // Use a separate ability: Spatie's permission Gate::before must not bypass the role check.
         Gate::define('managePublicReferences', fn (User $user): bool => $user->hasRole('admin')
             && $user->checkPermissionTo(CrmPermissions::MANAGE_PUBLIC_REFERENCES, 'web'));
+        Gate::define('manageBookingSettings', fn (User $user): bool => $user->hasRole('admin')
+            && $user->checkPermissionTo(CrmPermissions::MANAGE_BOOKING_SETTINGS, 'web'));
 
         Gate::policy(Booking::class, BookingPolicy::class);
         Gate::policy(Interaction::class, InteractionPolicy::class);

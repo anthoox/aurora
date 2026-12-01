@@ -18,7 +18,7 @@ class RolesSeeder extends Seeder
             foreach (CrmPermissions::all() as $permission) {
                 Permission::firstOrCreate(['name' => $permission, 'guard_name' => 'web']);
             }
-            // The catalog grants public reference management and calendar overrides only to admin.
+            // Settings management and calendar overrides are granted only to admin.
             foreach (CrmPermissions::ROLES as $name) {
                 $role = Role::firstOrCreate(['name' => $name, 'guard_name' => 'web']);
                 $granted = CrmPermissions::forRole($name);
