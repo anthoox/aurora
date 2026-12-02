@@ -24,7 +24,7 @@ class EventsRelationManager extends RelationManager
                 TextColumn::make('type')
                     ->label('Tipo')
                     ->badge()
-                    ->formatStateUsing(fn(string $state): string => match ($state) {
+                    ->formatStateUsing(fn (string $state): string => match ($state) {
                         'booking_created' => 'Reserva creada',
                         'status_changed' => 'Cambio de estado',
                         'date_changed' => 'Cambio de fecha',
@@ -33,6 +33,7 @@ class EventsRelationManager extends RelationManager
                         'language_changed' => 'Idioma',
                         'level_changed' => 'Nivel',
                         'calendar_override' => 'Excepción de calendario',
+                        'notice_override' => 'Excepción de antelación',
                         default => $state,
                     }),
 

@@ -187,6 +187,47 @@ class BookingInfolist
                             ->columns(2),
                     ]),
 
+                Section::make('Excepciones de antelación')
+                    ->visible(fn (Booking $record): bool => $record->events()->where('type', 'notice_override')->exists())
+                    ->schema([
+                        RepeatableEntry::make('notice_overrides')
+                            ->hiddenLabel()
+                            ->state(fn (Booking $record): array => $record->events()
+                                ->where('type', 'notice_override')->with('user')->orderByDesc('id')->get()
+                                ->map(fn (BookingEvent $event): array => [
+                                    'created_at' => $event->created_at,
+                                    'responsible' => $event->metadata['actor_name'] ?? $event->user?->name ?? 'Usuario eliminado',
+                                    'reason' => $event->metadata['reason'] ?? null,
+                                    'operation' => match ($event->metadata['operation'] ?? null) {
+                                        'reschedule' => 'Reprogramación',
+                                        'cancel' => 'Cancelación',
+                                        'reschedule_and_cancel' => 'Reprogramación y cancelación',
+                                        default => 'Operación no registrada',
+                                    },
+                                    'violations' => $event->metadata['violations'] ?? [],
+                                    'before' => $event->metadata['before'] ?? [],
+                                    'after' => $event->metadata['after'] ?? [],
+                                ])->all())
+                            ->schema([
+                                TextEntry::make('created_at')->label('Fecha de autorización')->dateTime('d/m/Y H:i T'),
+                                TextEntry::make('responsible')->label('Responsable'),
+                                TextEntry::make('operation')->label('Operación'),
+                                TextEntry::make('reason')->label('Motivo')->placeholder('No registrado')->columnSpanFull(),
+                                RepeatableEntry::make('violations')->label('Plazos incumplidos')->columnSpanFull()
+                                    ->schema([
+                                        TextEntry::make('operation')->label('Operación')
+                                            ->formatStateUsing(fn (string $state): string => $state === 'cancel' ? 'Cancelación' : 'Reprogramación'),
+                                        TextEntry::make('notice_hours')->label('Plazo configurado')->suffix(' horas'),
+                                        TextEntry::make('deadline')->label('Límite para operar')->dateTime('d/m/Y H:i:s T'),
+                                        TextEntry::make('checked_at')->label('Instante de validación')->dateTime('d/m/Y H:i:s T'),
+                                    ])->columns(2),
+                                TextEntry::make('before.starts_at')->label('Inicio anterior')->dateTime('d/m/Y H:i T')->placeholder('Sin horario previo'),
+                                TextEntry::make('before.ends_at')->label('Fin anterior')->dateTime('d/m/Y H:i T')->placeholder('Sin horario previo'),
+                                TextEntry::make('after.starts_at')->label('Nuevo inicio')->dateTime('d/m/Y H:i T')->placeholder('No registrado'),
+                                TextEntry::make('after.ends_at')->label('Nuevo fin')->dateTime('d/m/Y H:i T')->placeholder('No registrado'),
+                            ])->columns(2),
+                    ]),
+
                 Section::make('Excepciones de calendario')
                     ->visible(fn (Booking $record): bool => $record->events()->where('type', 'calendar_override')->exists())
                     ->schema([

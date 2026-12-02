@@ -213,13 +213,13 @@ class BookingScheduler
         }, 3);
     }
 
-    public function updateManual(Booking $booking, array $data, ?User $actor = null, ?string $calendarOverrideReason = null): Booking
+    public function updateManual(Booking $booking, array $data, ?User $actor = null, ?string $calendarOverrideReason = null, ?string $noticeOverrideReason = null): Booking
     {
         $gate = $this->manualGate($actor);
         $gate->authorize('update', $booking);
         $this->assertManualFields($data);
 
-        return DB::transaction(function () use ($booking, $data, $actor, $calendarOverrideReason): Booking {
+        return DB::transaction(function () use ($booking, $data, $actor, $calendarOverrideReason, $noticeOverrideReason): Booking {
             $locked = $this->lockBooking($booking, $data['service_id'] ?? $booking->service_id);
             $gate = $this->manualGate($actor);
             $gate->authorize('update', $locked);
@@ -236,7 +236,7 @@ class BookingScheduler
                     throw ValidationException::withMessages(['booking' => 'La reserva ha cambiado. Recarga la página antes de continuar.']);
                 }
             }
-            $before = $calendarOverrideReason !== null ? $this->calendarOverrideSnapshot($locked) : null;
+            $before = $calendarOverrideReason !== null || $noticeOverrideReason !== null ? $this->calendarOverrideSnapshot($locked) : null;
             $locked->fill($data);
             $gate->authorize('update', $locked);
             if ($locked->isDirty('customer_id')) {
@@ -256,13 +256,19 @@ class BookingScheduler
             if ($locked->isDirty(['starts_at', 'ends_at', 'service_id', 'source_id', 'booking_mode', 'availability_policy'])) {
                 $gate->authorize('rescheduleBooking', $locked);
             }
-            $this->validateChangeNotice($locked);
+            $noticeViolations = $this->validateChangeNotice($locked, $actor, $noticeOverrideReason);
+            $noticeOperation = $locked->status === 'cancelada'
+                ? ($locked->isDirty(['starts_at', 'ends_at', 'service_id', 'source_id', 'booking_mode', 'availability_policy']) ? 'reschedule_and_cancel' : 'cancel')
+                : 'reschedule';
             $schedulingChanged = $locked->isDirty(['status', 'service_id', 'source_id', 'starts_at', 'ends_at', 'customer_id', 'booking_mode', 'availability_policy']);
             $this->validateManual($locked, $schedulingChanged, $actor, $calendarOverrideReason);
             $operation = $locked->isDirty('status')
                 ? ($locked->isDirty(['starts_at', 'ends_at', 'source_id', 'service_id']) ? 'schedule_and_confirm' : 'confirm')
                 : 'reschedule';
             $locked->save();
+            if ($noticeOverrideReason !== null) {
+                $this->recordNoticeOverride($locked, $actor, $noticeOverrideReason, $noticeOperation, $noticeViolations, $before);
+            }
             if ($calendarOverrideReason !== null) {
                 $this->recordCalendarOverride($locked, $actor, $calendarOverrideReason, $operation, $before);
             }
@@ -271,16 +277,32 @@ class BookingScheduler
         }, 3);
     }
 
-    private function validateChangeNotice(Booking $booking): void
+    private function validateChangeNotice(Booking $booking, ?User $actor, ?string $reason): array
     {
+        if ($reason !== null) {
+            $this->manualGate($actor)->authorize('overrideBookingNotice', $booking);
+            Validator::make(['notice_override_reason' => trim($reason)], [
+                'notice_override_reason' => ['required', 'string', 'max:1000'],
+            ])->validate();
+        }
+        $violations = [];
+        $unnecessary = function () use ($reason): array {
+            if ($reason !== null) {
+                throw ValidationException::withMessages([
+                    'notice_override_reason' => 'La operación no incumple ningún plazo de antelación; no necesita una excepción.',
+                ]);
+            }
+
+            return [];
+        };
         if ($booking->getOriginal('status') !== 'confirmada') {
-            return;
+            return $unnecessary();
         }
 
         $rescheduling = $booking->isDirty(['starts_at', 'ends_at', 'service_id', 'source_id', 'booking_mode', 'availability_policy']);
         $cancelling = $booking->isDirty('status') && $booking->status === 'cancelada';
         if (! $rescheduling && ! $cancelling) {
-            return;
+            return $unnecessary();
         }
 
         $settings = app(BookingSettingsService::class)->current(lock: true);
@@ -292,10 +314,41 @@ class BookingScheduler
         ] as [$changing, $key, $field, $operation]) {
             $hours = $settings[$key];
             if ($changing && $hours > 0 && $now->greaterThan($originalStart->subHours($hours))) {
-                throw ValidationException::withMessages([
-                    $field => "Para {$operation} una reserva confirmada se requieren al menos {$hours} horas de antelación respecto a su inicio original.",
-                ]);
+                if ($reason === null) {
+                    throw ValidationException::withMessages([
+                        $field => "Para {$operation} una reserva confirmada se requieren al menos {$hours} horas de antelación respecto a su inicio original.",
+                    ]);
+                }
+                $violations[] = [
+                    'operation' => $key === 'reschedule_notice_hours' ? 'reschedule' : 'cancel',
+                    'notice_hours' => $hours,
+                    'deadline' => $originalStart->subHours($hours)->toIso8601String(),
+                    'checked_at' => $now->toIso8601String(),
+                    'remaining_seconds' => $now->diffInSeconds($originalStart, false),
+                ];
             }
+        }
+
+        return $violations ?: $unnecessary();
+    }
+
+    private function recordNoticeOverride(Booking $booking, User $actor, string $reason, string $operation, array $violations, array $before): void
+    {
+        $event = $booking->events()->create([
+            'user_id' => $actor->id,
+            'type' => 'notice_override',
+            'description' => 'Excepción de antelación autorizada',
+            'metadata' => [
+                'actor_name' => $actor->fresh()->name,
+                'reason' => trim($reason),
+                'operation' => $operation,
+                'violations' => $violations,
+                'before' => $before,
+                'after' => $this->calendarOverrideSnapshot($booking),
+            ],
+        ]);
+        if (! $event->exists) {
+            throw new \RuntimeException('No se pudo registrar la autorización de antelación.');
         }
     }
 

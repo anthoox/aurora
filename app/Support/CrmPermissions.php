@@ -24,6 +24,8 @@ final class CrmPermissions
 
     public const OVERRIDE_BOOKING_CALENDAR = 'bookings.override-calendar';
 
+    public const OVERRIDE_BOOKING_NOTICE = 'bookings.override-notice';
+
     public const UPDATE_CUSTOMER = 'customers.update';
 
     // Preserve existing Admin/Manager workflows while writes are centralized later.
@@ -44,7 +46,7 @@ final class CrmPermissions
             self::CANCEL_BOOKING, self::UPDATE_CUSTOMER, self::CREATE_CUSTOMER, self::UPDATE_INTERACTION, self::CONVERT_CONTACT];
 
         return match ($role) {
-            'admin' => [...$management, self::MANAGE_PUBLIC_REFERENCES, self::OVERRIDE_BOOKING_CALENDAR, self::MANAGE_BOOKING_SETTINGS],
+            'admin' => [...$management, self::MANAGE_PUBLIC_REFERENCES, self::OVERRIDE_BOOKING_CALENDAR, self::MANAGE_BOOKING_SETTINGS, self::OVERRIDE_BOOKING_NOTICE],
             'manager' => $management,
             'operator' => $readAndCreate,
             default => [],

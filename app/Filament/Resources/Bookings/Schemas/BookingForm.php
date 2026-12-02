@@ -3,6 +3,7 @@
 namespace App\Filament\Resources\Bookings\Schemas;
 
 use App\Filament\Schemas\BookingCalendarOverride;
+use App\Filament\Schemas\BookingNoticeOverride;
 use App\Models\Booking;
 use App\Models\Service;
 use Filament\Forms\Components\DatePicker;
@@ -115,6 +116,7 @@ class BookingForm
                     ->columns(2),
 
                 Section::make('Fecha y estado')
+                    ->description('Las reservas pendientes no bloquean disponibilidad. Los plazos de antelación para reprogramar o cancelar afectan a reservas previamente confirmadas y se calculan respecto a su inicio original.')
                     ->schema([
                         DatePicker::make('booking_date')
                             ->live()
@@ -165,9 +167,13 @@ class BookingForm
                             })
                             ->default('pendiente')
                             ->live()
-                            ->afterStateUpdated(fn (Set $set) => BookingCalendarOverride::reset($set))
+                            ->afterStateUpdated(function (Set $set): void {
+                                BookingCalendarOverride::reset($set);
+                                BookingNoticeOverride::reset($set);
+                            })
                             ->required(),
                         ...BookingCalendarOverride::components(),
+                        ...BookingNoticeOverride::components(),
                     ])
                     ->columns(3),
 
