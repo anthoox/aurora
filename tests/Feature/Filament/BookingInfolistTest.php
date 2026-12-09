@@ -10,7 +10,6 @@ use App\Models\Customer;
 use App\Models\Service;
 use App\Models\Source;
 use App\Services\BookingScheduler;
-use App\Services\GoogleCalendarService;
 use Filament\Actions\Concerns\InteractsWithActions;
 use Filament\Actions\Contracts\HasActions;
 use Filament\Facades\Filament;
@@ -21,7 +20,6 @@ use Filament\Schemas\Schema;
 use Illuminate\Support\Facades\DB;
 use Livewire\Component;
 use Livewire\Livewire;
-use Mockery;
 use PHPUnit\Framework\Attributes\DataProvider;
 use Tests\Concerns\ConfiguresManualBookingCalendar;
 use Tests\Concerns\CreatesCrmUsers;
@@ -77,7 +75,7 @@ class BookingInfolistTest extends TestCase
     {
         Livewire::test(BookingInfolistPreview::class, ['record' => $this->booking($attributes)])
             ->assertSee('Resumen de reserva')->assertSee('Cliente')
-            ->assertSee('Servicio y origen')->assertSee('Google Calendar')
+            ->assertSee('Servicio y origen')
             ->assertSee('Notas internas')->assertSee('Mensaje del cliente')
             ->assertSee('Notas originales')->assertSee('Mensaje original')
             ->assertDontSee('Campos del formulario');
@@ -98,7 +96,7 @@ class BookingInfolistTest extends TestCase
             ->assertSee('Campos del formulario')->assertSee('Sí')->assertSee('No');
         $schema = $preview->instance()->infolist(Schema::make($preview->instance()));
         $sections = $schema->getComponents();
-        $repeatable = $sections[6]->getChildSchema()->getComponents()[0];
+        $repeatable = $sections[5]->getChildSchema()->getComponents()[0];
 
         foreach ($repeatable->getItems() as $index => $item) {
             $field = self::fields()[$index];
@@ -134,10 +132,6 @@ class BookingInfolistTest extends TestCase
     {
         $this->actingAs($this->createCrmUser('manager'));
         Filament::setCurrentPanel(Filament::getPanel('admin'));
-        $calendar = Mockery::mock(GoogleCalendarService::class);
-        $calendar->shouldReceive('createEventFromBooking')->once()->andReturn('event-test');
-        $calendar->shouldReceive('deleteEvent')->once()->with('event-test')->andReturnNull();
-        $this->app->instance(GoogleCalendarService::class, $calendar);
         $record = $this->booking([
             'booking_mode' => $mode, 'custom_fields' => self::fields(),
             'requested_date' => $mode === 'request_only' ? null : now()->addDays(2)->toDateString(),
@@ -160,13 +154,8 @@ class BookingInfolistTest extends TestCase
             ])->assertHasNoActionErrors();
         }
         $this->assertSame('confirmada', $record->fresh()->status);
-        $this->assertSame('event-test', $record->fresh()->google_event_id);
         $this->assertSame($originalJson, $record->fresh()->getRawOriginal('custom_fields'));
 
-        Livewire::test(EditBooking::class, ['record' => $record->id])
-            ->fillForm(['status' => 'cancelada'])->call('save')->assertHasNoFormErrors();
-        $this->assertSame('cancelada', $record->fresh()->status);
-        $this->assertNull($record->fresh()->google_event_id);
         $this->assertSame($originalJson, $record->fresh()->getRawOriginal('custom_fields'));
         $this->assertJsonDataSame(self::fields(), $record->fresh()->custom_fields);
     }

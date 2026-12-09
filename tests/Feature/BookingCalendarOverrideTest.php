@@ -10,14 +10,12 @@ use App\Models\Service;
 use App\Models\Source;
 use App\Models\User;
 use App\Services\BookingScheduler;
-use App\Services\GoogleCalendarService;
 use App\Support\CrmPermissions;
 use Illuminate\Auth\Access\AuthorizationException;
 use Illuminate\Foundation\Testing\RefreshDatabase;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Gate;
 use Illuminate\Validation\ValidationException;
-use Mockery;
 use PHPUnit\Framework\Attributes\DataProvider;
 use Spatie\Permission\Models\Role;
 use Tests\Concerns\ConfiguresManualBookingCalendar;
@@ -52,13 +50,6 @@ class BookingCalendarOverrideTest extends TestCase
         $this->service = Service::create(['name' => 'Consulta']);
         $this->source->services()->attach($this->service, ['is_active' => true, 'duration_minutes' => 45]);
         $this->scheduler = app(BookingScheduler::class);
-        // Laravel's testing transaction manager runs afterCommit at the scheduler boundary.
-        // Replace Google entirely: successful synchronizations stay inside this mock.
-        $calendar = Mockery::mock(GoogleCalendarService::class);
-        $calendar->shouldReceive('createEventFromBooking')->byDefault()->andReturn('override-event');
-        $calendar->shouldReceive('updateEventFromBooking')->byDefault()->andReturnNull();
-        $calendar->shouldReceive('deleteEvent')->byDefault()->andReturnNull();
-        $this->app->instance(GoogleCalendarService::class, $calendar);
     }
 
     private function data(string $time = '21:10', array $overrides = []): array
@@ -301,7 +292,6 @@ class BookingCalendarOverrideTest extends TestCase
             'customer_id' => $data['customer_id'], 'source_id' => $this->source->id,
             'service_id' => $this->service->id, 'status' => 'nuevo',
         ]);
-        app(GoogleCalendarService::class)->shouldNotReceive('createEventFromBooking');
         BookingEvent::creating(function (BookingEvent $event): void {
             if ($event->type === 'calendar_override') {
                 throw new \RuntimeException('Audit unavailable');
@@ -320,7 +310,6 @@ class BookingCalendarOverrideTest extends TestCase
     public function test_a_silently_cancelled_audit_also_rolls_back_the_booking(): void
     {
         $booking = $this->pending();
-        app(GoogleCalendarService::class)->shouldNotReceive('createEventFromBooking');
         BookingEvent::creating(fn (BookingEvent $event): bool => $event->type !== 'calendar_override');
         try {
             $this->reject(fn () => $this->scheduler->confirm($booking, $this->admin, 'Debe persistir'), \RuntimeException::class);
@@ -332,7 +321,6 @@ class BookingCalendarOverrideTest extends TestCase
     public function test_outer_rollback_removes_confirmation_and_override_event(): void
     {
         $booking = $this->pending();
-        app(GoogleCalendarService::class)->shouldNotReceive('createEventFromBooking');
         $before = $this->snapshot();
         DB::beginTransaction();
         try {

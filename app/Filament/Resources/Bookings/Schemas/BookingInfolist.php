@@ -141,19 +141,6 @@ class BookingInfolist
                     ])
                     ->columns(3),
 
-                Section::make('Google Calendar')
-                    ->schema([
-                        TextEntry::make('google_event_id')
-                            ->label('Evento Google')
-                            ->placeholder('No sincronizado'),
-
-                        TextEntry::make('google_synced_at')
-                            ->label('Última sincronización')
-                            ->dateTime('d/m/Y H:i')
-                            ->placeholder('Sin sincronizar'),
-                    ])
-                    ->columns(2),
-
                 Section::make('Notas internas')
                     ->schema([
                         TextEntry::make('notes')

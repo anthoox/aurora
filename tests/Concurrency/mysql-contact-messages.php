@@ -4,7 +4,6 @@
 use App\Models\ContactMessage;
 use App\Models\Source;
 use App\Models\User;
-use App\Services\GoogleCalendarService;
 use Illuminate\Contracts\Console\Kernel;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\Artisan;
@@ -30,11 +29,6 @@ $wait = function (string $file): void {
 if ($worker) {
     [$script, $mode, $directory, $index] = $argv;
     $input = json_decode(file_get_contents($directory.'/input.json'), true, flags: JSON_THROW_ON_ERROR);
-    $calendar = Mockery::mock(GoogleCalendarService::class);
-    $calendar->shouldNotReceive('createEventFromBooking');
-    $calendar->shouldNotReceive('updateEventFromBooking');
-    $calendar->shouldNotReceive('deleteEvent');
-    $app->instance(GoogleCalendarService::class, $calendar);
     $connection = DB::selectOne('SELECT CONNECTION_ID() id')->id;
     $waits = [];
     DB::listen(function ($query) use (&$waits): void {

@@ -14,14 +14,12 @@ use App\Models\Interaction;
 use App\Models\Service;
 use App\Models\Source;
 use App\Services\BookingScheduler;
-use App\Services\GoogleCalendarService;
 use Filament\Facades\Filament;
 use Filament\Schemas\Components\Text;
 use Guava\Calendar\ValueObjects\FetchInfo;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Validation\ValidationException;
 use Livewire\Livewire;
-use Mockery;
 use PHPUnit\Framework\Attributes\DataProvider;
 use Tests\Concerns\ConfiguresManualBookingCalendar;
 use Tests\Concerns\CreatesCrmUsers;
@@ -53,11 +51,6 @@ class PendingBookingManagementTest extends TestCase
         $this->configureManualBookingCalendar($this->source);
         $this->service = Service::create(['name' => 'Consulta']);
         $this->source->services()->attach($this->service, ['is_active' => true, 'duration_minutes' => 45]);
-        $calendar = Mockery::mock(GoogleCalendarService::class);
-        $calendar->shouldReceive('createEventFromBooking')->andReturn('test-event');
-        $calendar->shouldReceive('updateEventFromBooking')->andReturnNull();
-        $calendar->shouldReceive('deleteEvent')->andReturnNull();
-        $this->app->instance(GoogleCalendarService::class, $calendar);
         $this->scheduler = app(BookingScheduler::class);
     }
 

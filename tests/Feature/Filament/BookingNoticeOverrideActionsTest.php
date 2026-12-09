@@ -12,13 +12,11 @@ use App\Models\Source;
 use App\Models\User;
 use App\Services\BookingScheduler;
 use App\Services\BookingSettingsService;
-use App\Services\GoogleCalendarService;
 use App\Support\CrmPermissions;
 use Filament\Facades\Filament;
 use Illuminate\Foundation\Testing\RefreshDatabase;
 use Illuminate\Support\Facades\DB;
 use Livewire\Livewire;
-use Mockery;
 use PHPUnit\Framework\Attributes\DataProvider;
 use Spatie\Permission\Models\Role;
 use Tests\Concerns\ConfiguresManualBookingCalendar;
@@ -48,11 +46,6 @@ class BookingNoticeOverrideActionsTest extends TestCase
         $this->configureManualBookingCalendar($source);
         $service = Service::create(['name' => 'Consulta']);
         $source->services()->attach($service, ['is_active' => true, 'duration_minutes' => 45]);
-        $calendar = Mockery::mock(GoogleCalendarService::class);
-        $calendar->shouldReceive('createEventFromBooking')->andReturn('test-event');
-        $calendar->shouldReceive('updateEventFromBooking')->andReturnNull();
-        $calendar->shouldReceive('deleteEvent')->andReturnNull();
-        $this->app->instance(GoogleCalendarService::class, $calendar);
         $this->scheduler = app(BookingScheduler::class);
         $customer = Customer::create(['first_name' => 'Ana', 'email' => 'filament-notice@example.test']);
         $this->booking = $this->scheduler->createManual([

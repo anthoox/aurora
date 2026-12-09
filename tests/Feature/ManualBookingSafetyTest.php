@@ -11,13 +11,11 @@ use App\Models\Interaction;
 use App\Models\Service;
 use App\Models\Source;
 use App\Services\BookingScheduler;
-use App\Services\GoogleCalendarService;
 use Filament\Facades\Filament;
 use Illuminate\Auth\Access\AuthorizationException;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Validation\ValidationException;
 use Livewire\Livewire;
-use Mockery;
 use PHPUnit\Framework\Attributes\DataProvider;
 use Tests\Concerns\ConfiguresManualBookingCalendar;
 use Tests\Concerns\CreatesCrmUsers;
@@ -36,8 +34,6 @@ class ManualBookingSafetyTest extends TestCase
 
     private BookingScheduler $scheduler;
 
-    private $calendar;
-
     protected function setUp(): void
     {
         parent::setUp();
@@ -48,11 +44,6 @@ class ManualBookingSafetyTest extends TestCase
         $this->service = Service::create(['name' => 'Consulta']);
         $this->source->services()->attach($this->service, ['is_active' => true, 'duration_minutes' => 45]);
         $this->scheduler = app(BookingScheduler::class);
-        $this->calendar = Mockery::mock(GoogleCalendarService::class);
-        $this->calendar->shouldReceive('createEventFromBooking')->byDefault()->andReturn('event-test');
-        $this->calendar->shouldReceive('updateEventFromBooking')->byDefault()->andReturnNull();
-        $this->calendar->shouldReceive('deleteEvent')->byDefault()->andReturnNull();
-        $this->app->instance(GoogleCalendarService::class, $this->calendar);
     }
 
     protected function tearDown(): void
@@ -102,7 +93,6 @@ class ManualBookingSafetyTest extends TestCase
         $booking = $this->request(['starts_at' => $start, 'ends_at' => $start->copy()->addMinutes($duration)]);
         $before = $booking->getAttributes();
         $events = $booking->events()->count();
-        $this->calendar->shouldNotReceive('createEventFromBooking');
 
         $this->rejects(fn () => $this->scheduler->confirm($booking, actor: $this->bookingActor()));
 
@@ -175,7 +165,6 @@ class ManualBookingSafetyTest extends TestCase
         ], actor: $this->bookingActor())->fresh();
         $this->assertSame('pendiente', $updated->status);
         $this->assertSame('08:10', $updated->starts_at->format('H:i'));
-        $this->assertNull($updated->google_event_id);
     }
 
     public function test_reprogramming_checks_calendar_without_conflicting_with_itself(): void
@@ -226,7 +215,6 @@ class ManualBookingSafetyTest extends TestCase
         )->fresh();
         $before = $confirmed->getAttributes();
         $events = $confirmed->events()->count();
-        $this->calendar->shouldNotReceive('updateEventFromBooking');
 
         try {
             $this->scheduler->updateManual($confirmed, [
@@ -265,7 +253,6 @@ class ManualBookingSafetyTest extends TestCase
             $confirmed = $this->scheduler->confirm($booking, actor: $this->bookingActor())->fresh();
             $this->assertSame('confirmada', $confirmed->status);
             $this->assertSame($minutes, (int) $confirmed->starts_at->diffInMinutes($confirmed->ends_at));
-            $this->assertNotNull($confirmed->google_event_id);
         }
     }
 
@@ -362,45 +349,6 @@ class ManualBookingSafetyTest extends TestCase
         $this->assertSame('confirmada', $slot->fresh()->status);
     }
 
-    public function test_calendar_waits_for_outer_commit_and_does_not_run_on_rollback(): void
-    {
-        $a = $this->request();
-        $this->calendar->shouldReceive('createEventFromBooking')->once()->withArgs(function ($booking) {
-            $this->assertSame('confirmada', Booking::find($booking->id)->status);
-
-            return true;
-        })->andReturn('committed-event');
-        DB::beginTransaction();
-        $this->scheduler->confirm($a, actor: $this->bookingActor());
-        $this->assertNull($a->fresh()->google_event_id);
-        DB::rollBack();
-        $this->assertSame('pendiente', $a->fresh()->status);
-        DB::beginTransaction();
-        $this->scheduler->confirm($a->fresh(), actor: $this->bookingActor());
-        $this->assertNull($a->fresh()->google_event_id);
-        DB::commit();
-        $this->assertSame('committed-event', $a->fresh()->google_event_id);
-        $this->assertSame(2, $a->events()->count());
-    }
-
-    public function test_calendar_update_cancel_and_deletion_guard(): void
-    {
-        $booking = $this->scheduler->confirm($this->request(), actor: $this->bookingActor())->fresh();
-        $this->calendar->shouldReceive('updateEventFromBooking')->once();
-        $this->calendar->shouldReceive('deleteEvent')->once()->with('event-test');
-        try {
-            $this->scheduler->delete($booking, actor: $this->bookingActor());
-            $this->fail('Manual deletion must be denied');
-        } catch (AuthorizationException $exception) {
-            $this->assertSame('confirmada', $booking->fresh()->status);
-        }
-        $this->rejects(fn () => $booking->delete());
-        $booking = $this->scheduler->updateManual($booking, ['notes' => 'Actualizada'], actor: $this->bookingActor())->fresh();
-        $this->scheduler->updateManual($booking, ['status' => 'cancelada'], actor: $this->bookingActor());
-        $this->assertNull($booking->fresh()->google_event_id);
-        $this->rejects(fn () => $this->scheduler->updateManual($booking->fresh(), ['status' => 'confirmada'], actor: $this->bookingActor()));
-    }
-
     public function test_historical_null_service_is_preserved_but_cannot_be_confirmed(): void
     {
         $booking = $this->request();
@@ -477,22 +425,12 @@ class ManualBookingSafetyTest extends TestCase
         $this->assertSame('pendiente', $b->fresh()->status);
     }
 
-    public function test_calendar_failure_does_not_rollback_committed_booking(): void
-    {
-        $this->calendar->shouldReceive('createEventFromBooking')->once()->andThrow(new \RuntimeException('Calendar unavailable'));
-        $booking = $this->scheduler->confirm($this->request(), actor: $this->bookingActor())->fresh();
-        $this->assertSame('confirmada', $booking->status);
-        $this->assertNull($booking->google_event_id);
-        $this->assertSame(2, $booking->events()->count());
-    }
-
     public function test_confirmed_reprogramming_and_service_change_preserve_requested_date(): void
     {
         $booking = $this->scheduler->confirm($this->request(), actor: $this->bookingActor())->fresh();
         $requested = $booking->requested_date->toDateString();
         $other = Service::create(['name' => 'Otro']);
         $this->source->services()->attach($other, ['is_active' => true]);
-        $this->calendar->shouldReceive('updateEventFromBooking')->once();
         $start = now()->addDays(6)->setTime(12, 15);
         $updated = $this->scheduler->updateManual($booking, [
             'service_id' => $other->id, 'starts_at' => $start, 'ends_at' => $start->copy()->addMinutes(90),
@@ -533,13 +471,6 @@ class ManualBookingSafetyTest extends TestCase
         ], actor: $this->bookingActor())->status);
     }
 
-    public function test_missing_calendar_credentials_throw_controlled_exception(): void
-    {
-        config(['services.google_calendar.credentials_path' => 'tests/nonexistent-calendar-credentials.json']);
-        $this->expectException(\RuntimeException::class);
-        new GoogleCalendarService;
-    }
-
     public function test_filament_manual_creation_cannot_bypass_conflicts(): void
     {
         $this->employee();
@@ -558,7 +489,6 @@ class ManualBookingSafetyTest extends TestCase
     {
         $customer = Customer::create(['first_name' => 'Lead', 'email' => 'atomic@example.test']);
         $lead = Interaction::create(['customer_id' => $customer->id, 'source_id' => $this->source->id, 'service_id' => $this->service->id, 'status' => 'nuevo']);
-        $this->calendar->shouldNotReceive('createEventFromBooking');
         DB::beginTransaction();
         $this->scheduler->createFromInteraction($lead, [
             'starts_at' => now()->addDays(4)->setTime(10, 0),

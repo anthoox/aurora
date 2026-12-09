@@ -32,8 +32,6 @@ class EditBooking extends EditRecord
         return [
             ViewAction::make(),
             DeleteAction::make()
-                ->disabled(fn (): bool => (bool) $this->record->google_event_id)
-                ->tooltip('Cancela primero si existe un evento de Google Calendar.')
                 ->using(function (Model $record): bool {
                     $this->runBookingOperation(fn () => app(BookingScheduler::class)->delete($record, actor: auth()->user()));
 

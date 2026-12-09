@@ -9,14 +9,12 @@ use App\Models\Interaction;
 use App\Models\Service;
 use App\Models\Source;
 use App\Models\User;
-use App\Services\GoogleCalendarService;
 use Carbon\Carbon;
 use Carbon\CarbonImmutable;
 use Illuminate\Foundation\Testing\RefreshDatabase;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\RateLimiter;
 use Illuminate\Support\Str;
-use Mockery;
 use PHPUnit\Framework\Attributes\DataProvider;
 use Tests\TestCase;
 
@@ -37,11 +35,6 @@ class BookingRequestEndpointTest extends TestCase
         $this->service = Service::create(['name' => 'Consulta']);
         $this->source = Source::create(['name' => 'Web', 'slug' => 'web', 'api_token' => 'test-token', 'is_active' => true]);
         $this->source->services()->attach($this->service, ['is_active' => true, 'duration_minutes' => 30]);
-        $calendar = Mockery::mock(GoogleCalendarService::class);
-        $calendar->shouldNotReceive('createEventFromBooking');
-        $calendar->shouldNotReceive('updateEventFromBooking');
-        $calendar->shouldNotReceive('deleteEvent');
-        $this->app->instance(GoogleCalendarService::class, $calendar);
     }
 
     protected function tearDown(): void

@@ -36,7 +36,6 @@ php tests/Concurrency/mysql-bookings.php --phase3
 Las confirmaciones invocan directamente `BookingScheduler`, sin añadir rutas
 públicas. Su resultado se normaliza en el informe como éxito 201 o validación 422;
 esos códigos de confirmación son del harness, no de un endpoint nuevo.
-Google Calendar se sustituye por un mock en los trabajadores.
 En la carrera de confirmación frente a creación se alterna el proceso favorecido
 para comprobar ambos órdenes de adquisición del bloqueo.
 

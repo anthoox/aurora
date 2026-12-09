@@ -91,10 +91,8 @@ Construir un CRM sólido, rápido y cómodo antes de añadir automatizaciones av
 
 ## 1. Filtros avanzados de leads
 
-### Objetivo
 Facilitar la gestión de grandes cantidades de leads.
 
-### Funcionalidades
 - [x] Filtrar por estado
 - [x] Filtrar por web/source
 - [x] Filtrar por servicio
@@ -105,7 +103,6 @@ Facilitar la gestión de grandes cantidades de leads.
 - [x] Filtrar leads descartados
 - [x] Búsqueda avanzada de clientes
 
-### Aprendizajes
 - Filtros de Filament
 - Query Builder
 - Optimización de tablas
@@ -238,22 +235,12 @@ Gestionar citas y reservas desde el CRM.
 
 ---
 
-## 8. Integración con Google Calendar
+## 8. Historial de integraciones externas
 
 ### Objetivo
-Sincronizar automáticamente las reservas. Cada empresa tendria sun propia cuenta de google cloud -calendar para funcionar y agregarlo al calendar-service-account
-SE ha conseguido que funcione hasta registrar el evento para el dueño del email. aun no invita
-Las reservas solo se envian si se crean confirmadas. No si
 ### Funcionalidades
-- [x] Crear evento en Google Calendar
-- [x] Sincronización automática
-- [x] Actualización de eventos
 
 ### Aprendizajes
-- APIs externas
-- OAuth
-- Laravel Services
-- Observers
 
 ---
 

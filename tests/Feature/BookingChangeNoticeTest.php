@@ -10,7 +10,6 @@ use App\Models\Source;
 use App\Models\User;
 use App\Services\BookingScheduler;
 use App\Services\BookingSettingsService;
-use App\Services\GoogleCalendarService;
 use Carbon\CarbonImmutable;
 use Filament\Facades\Filament;
 use Filament\Notifications\Notification;
@@ -19,7 +18,6 @@ use Illuminate\Foundation\Testing\RefreshDatabase;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Validation\ValidationException;
 use Livewire\Livewire;
-use Mockery;
 use PHPUnit\Framework\Attributes\DataProvider;
 use Tests\Concerns\ConfiguresManualBookingCalendar;
 use Tests\Concerns\CreatesCrmUsers;
@@ -50,11 +48,6 @@ class BookingChangeNoticeTest extends TestCase
         $this->configureManualBookingCalendar($this->source);
         $this->service = Service::create(['name' => 'Consulta']);
         $this->source->services()->attach($this->service, ['is_active' => true, 'duration_minutes' => 45]);
-        $calendar = Mockery::mock(GoogleCalendarService::class);
-        $calendar->shouldReceive('createEventFromBooking')->andReturn('notice-event');
-        $calendar->shouldReceive('updateEventFromBooking')->andReturnNull();
-        $calendar->shouldReceive('deleteEvent')->andReturnNull();
-        $this->app->instance(GoogleCalendarService::class, $calendar);
         $this->scheduler = app(BookingScheduler::class);
     }
 

@@ -13,14 +13,12 @@ use App\Models\Service;
 use App\Models\Source;
 use App\Models\User;
 use App\Services\BookingScheduler;
-use App\Services\GoogleCalendarService;
 use App\Support\CrmPermissions;
 use Filament\Facades\Filament;
 use Illuminate\Auth\Access\AuthorizationException;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Validation\ValidationException;
 use Livewire\Livewire;
-use Mockery;
 use PHPUnit\Framework\Attributes\DataProvider;
 use Spatie\Permission\Models\Role;
 use Tests\Concerns\ConfiguresManualBookingCalendar;
@@ -55,11 +53,6 @@ class BookingAuthorizationTest extends TestCase
         $this->configureManualBookingCalendar($this->source);
         $this->service = Service::create(['name' => 'Consulta']);
         $this->source->services()->attach($this->service, ['is_active' => true, 'duration_minutes' => 45]);
-        $calendar = Mockery::mock(GoogleCalendarService::class);
-        $calendar->shouldReceive('createEventFromBooking')->andReturn('test-event');
-        $calendar->shouldReceive('updateEventFromBooking')->andReturnNull();
-        $calendar->shouldReceive('deleteEvent')->andReturnNull();
-        $this->app->instance(GoogleCalendarService::class, $calendar);
     }
 
     protected function tearDown(): void

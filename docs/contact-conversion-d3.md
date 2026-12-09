@@ -64,7 +64,7 @@ evento. Las fichas anteriores o coincidentes por telefono no se sobrescriben.
 Interaction recibe status nuevo y origin_type contact, ademas de cliente, fuente,
 servicio y copias submitted_*, message y custom_fields. No recibe Booking ni
 horario definitivo ni preferencias de reserva ficticias. No se llama al scheduler
-ni a Google Calendar. La futura conversion manual a Booking sigue intacta.
+La futura conversion manual a Booking sigue intacta.
 
 La identidad, mensaje, custom_fields, fecha de recepcion y source_id del contacto
 se conservan. C1 valida los originales sin limpiar valores: cero, false,

@@ -3,10 +3,7 @@
 namespace App\Observers;
 
 use App\Models\Booking;
-use App\Services\GoogleCalendarService;
 use Carbon\Carbon;
-use Illuminate\Support\Facades\DB;
-use Illuminate\Support\Facades\Log;
 use Illuminate\Validation\ValidationException;
 
 class BookingObserver
@@ -63,9 +60,6 @@ class BookingObserver
             ]);
         }
 
-        if ($booking->status === 'confirmada') {
-            $this->syncAfterCommit($booking);
-        }
     }
 
     /**
@@ -212,60 +206,10 @@ class BookingObserver
             ]);
         }
 
-        /*
-        |--------------------------------------------------------------------------
-        | Google Calendar
-        |--------------------------------------------------------------------------
-        */
-
-        if ($booking->wasChanged([
-            'status', 'starts_at', 'ends_at', 'notes', 'service_id', 'customer_id',
-            'source_id', 'participants_count', 'language', 'level',
-        ]) && ($booking->status === 'confirmada' || $booking->google_event_id)) {
-            $this->syncAfterCommit($booking);
-        }
-    }
-
-    private function syncAfterCommit(Booking $booking): void
-    {
-        $id = $booking->getKey();
-        DB::afterCommit(function () use ($id): void {
-            try {
-                // Serialize synchronization per booking and reload the committed state.
-                DB::transaction(function () use ($id): void {
-                    $current = Booking::query()->whereKey($id)->lockForUpdate()->first();
-                    if (! $current) {
-                        return;
-                    }
-                    if ($current->status === 'confirmada') {
-                        $calendar = app(GoogleCalendarService::class);
-                        if ($current->google_event_id) {
-                            $calendar->updateEventFromBooking($current);
-                        } else {
-                            $current->google_event_id = $calendar->createEventFromBooking($current);
-                        }
-                        $current->google_synced_at = now();
-                        $current->saveQuietly();
-                    } elseif (in_array($current->status, ['cancelada', 'pendiente'], true) && $current->google_event_id) {
-                        app(GoogleCalendarService::class)->deleteEvent($current->google_event_id);
-                        $current->updateQuietly(['google_event_id' => null, 'google_synced_at' => now()]);
-                    }
-                });
-            } catch (\Throwable $e) {
-                Log::error('Error al sincronizar reserva con Google Calendar después del commit', [
-                    'booking_id' => $id, 'message' => $e->getMessage(),
-                ]);
-            }
-        });
     }
 
     public function deleting(Booking $booking): void
     {
-        if (Booking::query()->whereKey($booking->getKey())->value('google_event_id')) {
-            throw ValidationException::withMessages([
-                'booking' => 'Cancela primero la reserva y espera a que se elimine su evento de Google Calendar.',
-            ]);
-        }
     }
 
     public function deleted(Booking $booking): void

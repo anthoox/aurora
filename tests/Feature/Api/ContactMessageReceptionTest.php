@@ -9,13 +9,11 @@ use App\Models\Service;
 use App\Models\Source;
 use App\Models\User;
 use App\Services\ContactMessageConverter;
-use App\Services\GoogleCalendarService;
 use Illuminate\Auth\Access\AuthorizationException;
 use Illuminate\Foundation\Testing\RefreshDatabase;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\RateLimiter;
 use Illuminate\Support\Str;
-use Mockery;
 use PHPUnit\Framework\Attributes\DataProvider;
 use Tests\Concerns\CreatesCrmUsers;
 use Tests\TestCase;
@@ -32,11 +30,6 @@ class ContactMessageReceptionTest extends TestCase
         parent::setUp();
         $this->source = Source::create(['name' => 'Web', 'slug' => 'contact-web', 'api_token' => 'contact-token', 'is_active' => true]);
         User::factory()->create(); // Existing observer notification, no human role needed for reception.
-        $calendar = Mockery::mock(GoogleCalendarService::class);
-        $calendar->shouldNotReceive('createEventFromBooking');
-        $calendar->shouldNotReceive('updateEventFromBooking');
-        $calendar->shouldNotReceive('deleteEvent');
-        $this->app->instance(GoogleCalendarService::class, $calendar);
     }
 
     private function payload(array $changes = []): array

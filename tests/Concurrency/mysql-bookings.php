@@ -8,7 +8,6 @@ use App\Models\Service;
 use App\Models\Source;
 use App\Models\User;
 use App\Services\BookingScheduler;
-use App\Services\GoogleCalendarService;
 use Database\Seeders\RolesSeeder;
 use Illuminate\Contracts\Console\Kernel;
 use Illuminate\Http\JsonResponse;
@@ -48,12 +47,6 @@ if ($worker) {
     [$script, $mode, $dbName, $directory, $index] = $argv;
     $input = json_decode(file_get_contents($directory.'/input.json'), true, flags: JSON_THROW_ON_ERROR);
     config(['bookings.source_availability_policies' => $input['policies']]);
-    // Exercise callbacks without contacting a real Google Calendar.
-    $calendar = Mockery::mock(GoogleCalendarService::class);
-    $calendar->shouldReceive('createEventFromBooking')->andReturnUsing(fn ($booking) => 'test-event-'.$booking->id);
-    $calendar->shouldReceive('updateEventFromBooking')->andReturnNull();
-    $calendar->shouldReceive('deleteEvent')->andReturnNull();
-    $app->instance(GoogleCalendarService::class, $calendar);
     $connectionId = DB::selectOne('SELECT CONNECTION_ID() id')->id;
     $lockTimes = [];
     $customerBarrierUsed = false;

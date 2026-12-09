@@ -13,13 +13,11 @@ use App\Models\Service;
 use App\Models\Source;
 use App\Models\User;
 use App\Services\BookingScheduler;
-use App\Services\GoogleCalendarService;
 use App\Support\CrmPermissions;
 use Filament\Facades\Filament;
 use Illuminate\Foundation\Testing\RefreshDatabase;
 use Illuminate\Support\Facades\DB;
 use Livewire\Livewire;
-use Mockery;
 use PHPUnit\Framework\Attributes\DataProvider;
 use Spatie\Permission\Models\Role;
 use Tests\Concerns\ConfiguresManualBookingCalendar;
@@ -55,11 +53,6 @@ class BookingCalendarOverrideActionsTest extends TestCase
         $this->service = Service::create(['name' => 'Consulta']);
         $this->source->services()->attach($this->service, ['is_active' => true, 'duration_minutes' => 45]);
         $this->customer = Customer::create(['first_name' => 'Ana', 'email' => 'filament-override@example.test']);
-        $calendar = Mockery::mock(GoogleCalendarService::class);
-        $calendar->shouldReceive('createEventFromBooking')->andReturn('filament-override-event');
-        $calendar->shouldReceive('updateEventFromBooking')->andReturnNull();
-        $calendar->shouldReceive('deleteEvent')->andReturnNull();
-        $this->app->instance(GoogleCalendarService::class, $calendar);
         $this->scheduler = app(BookingScheduler::class);
     }
 

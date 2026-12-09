@@ -11,7 +11,6 @@ use App\Models\Service;
 use App\Models\Source;
 use App\Models\User;
 use App\Services\ContactMessageConverter;
-use App\Services\GoogleCalendarService;
 use App\Support\CrmPermissions;
 use Filament\Facades\Filament;
 use Illuminate\Auth\Access\AuthorizationException;
@@ -21,7 +20,6 @@ use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Gate;
 use Illuminate\Validation\ValidationException;
 use Livewire\Livewire;
-use Mockery;
 use PHPUnit\Framework\Attributes\DataProvider;
 use Tests\Concerns\CreatesCrmUsers;
 use Tests\TestCase;
@@ -55,11 +53,6 @@ class ContactMessageConversionTest extends TestCase
             'message' => '  Mensaje original  ', 'status' => 'nuevo', 'custom_fields' => self::fields(),
         ])->fresh();
         $this->converter = app(ContactMessageConverter::class);
-        $calendar = Mockery::mock(GoogleCalendarService::class);
-        $calendar->shouldNotReceive('createEventFromBooking');
-        $calendar->shouldNotReceive('updateEventFromBooking');
-        $calendar->shouldNotReceive('deleteEvent');
-        $this->app->instance(GoogleCalendarService::class, $calendar);
     }
 
     private static function fields(): array

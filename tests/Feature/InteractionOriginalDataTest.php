@@ -10,14 +10,12 @@ use App\Models\Service;
 use App\Models\Source;
 use App\Rules\InteractionOriginalData;
 use App\Services\BookingScheduler;
-use App\Services\GoogleCalendarService;
 use Filament\Facades\Filament;
 use Illuminate\Database\QueryException;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Validator;
 use Illuminate\Validation\ValidationException;
 use Livewire\Livewire;
-use Mockery;
 use PHPUnit\Framework\Attributes\DataProvider;
 use Tests\Concerns\ConfiguresManualBookingCalendar;
 use Tests\Concerns\CreatesCrmUsers;
@@ -46,10 +44,6 @@ class InteractionOriginalDataTest extends TestCase
         $this->configureManualBookingCalendar($this->source);
         $this->service = Service::create(['name' => 'Servicio solicitado']);
         $this->source->services()->attach($this->service, ['is_active' => true, 'duration_minutes' => 45]);
-        $calendar = Mockery::mock(GoogleCalendarService::class);
-        $calendar->shouldReceive('createEventFromBooking')->andReturn('test-event');
-        $calendar->shouldReceive('updateEventFromBooking')->andReturnNull();
-        $this->app->instance(GoogleCalendarService::class, $calendar);
     }
 
     protected function tearDown(): void
