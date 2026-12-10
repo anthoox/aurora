@@ -8,7 +8,10 @@ use App\Models\Booking;
 use App\Models\Customer;
 use App\Models\Service;
 use App\Models\Source;
+use App\Models\User;
 use App\Support\CrmPermissions;
+use App\Services\GoogleCalendarUrl;
+use App\Services\IcalendarEvent;
 use Filament\Facades\Filament;
 use Guava\Calendar\ValueObjects\FetchInfo;
 use Tests\Concerns\CreatesCrmUsers;
@@ -120,6 +123,75 @@ class BookingsCalendarTest extends TestCase
 
         $keys = $events->map(fn ($event) => $event->toCalendarObject(0, true)['extendedProps']['key'])->all();
         $this->assertSame([(string) $overnight->id], $keys);
+    }
+
+    public function test_google_calendar_url_is_limited_to_confirmed_scheduled_bookings_and_is_encoded(): void
+    {
+        $customer = Customer::create(['first_name' => 'Ana', 'email' => 'google-url@example.test']);
+        $booking = $this->booking($customer, '2030-01-10 10:00:00', '2030-01-10 10:45:00');
+        $booking->update(['custom_fields' => ['location' => 'Sala 1 & 2']]);
+        $booking->load('publicReferenceRecord', 'service');
+
+        $url = app(GoogleCalendarUrl::class)->for($booking);
+        $this->assertNotNull($url);
+        $this->assertStringContainsString('action=TEMPLATE', $url);
+        $this->assertStringContainsString('ctz=Europe%2FMadrid', $url);
+        $this->assertStringContainsString('Sala%201%20%26%202', $url);
+        $this->assertStringContainsString('Los%20cambios%20posteriores%20no%20se%20sincronizan%20autom%C3%A1ticamente.', $url);
+        $this->assertStringNotContainsString('Ana', $url);
+        $this->assertStringNotContainsString('google-url%40example.test', $url);
+
+        $booking->update(['status' => 'pendiente']);
+        $this->assertNull(app(GoogleCalendarUrl::class)->for($booking->fresh()));
+        $booking->update(['status' => 'pendiente', 'starts_at' => null, 'ends_at' => null]);
+        $this->assertNull(app(GoogleCalendarUrl::class)->for($booking->fresh()));
+    }
+
+    public function test_google_calendar_url_uses_europe_madrid_wall_time(): void
+    {
+        $customer = Customer::create(['first_name' => 'Ana', 'email' => 'google-timezone@example.test']);
+        $booking = $this->booking($customer, '2025-03-30 01:30:00', '2025-03-30 03:30:00');
+        $booking->load('publicReferenceRecord', 'service');
+
+        $url = app(GoogleCalendarUrl::class)->for($booking);
+        $this->assertStringContainsString('dates=20250330T013000%2F20250330T033000', $url);
+        $this->assertStringContainsString('ctz=Europe%2FMadrid', $url);
+    }
+
+    public function test_google_calendar_action_respects_the_existing_booking_view_permission(): void
+    {
+        $customer = Customer::create(['first_name' => 'Ana', 'email' => 'google-permission@example.test']);
+        $booking = $this->booking($customer, '2030-01-10 10:00:00', '2030-01-10 10:45:00');
+
+        $operator = User::factory()->create();
+        $admin = $this->createCrmUser('admin');
+        $this->assertFalse(Gate::forUser($operator)->allows('view', $booking));
+        $this->assertTrue(Gate::forUser($admin)->allows('view', $booking));
+    }
+
+    public function test_icalendar_export_has_rfc5545_content_and_downloads_for_authorized_users(): void
+    {
+        $customer = Customer::create(['first_name' => 'Ana', 'email' => 'ical@example.test']);
+        $booking = $this->booking($customer, '2025-03-30 01:30:00', '2025-03-30 03:30:00');
+        $booking->update(['custom_fields' => ['location' => "Sala, 1; Centro\nPlanta 2"]]);
+        $booking->load('service', 'publicReferenceRecord');
+        $ics = app(IcalendarEvent::class)->for($booking);
+
+        $this->assertStringStartsWith("BEGIN:VCALENDAR\r\n", $ics);
+        $this->assertStringContainsString('UID:booking-'.$booking->id.'@aurora', $ics);
+        $this->assertStringContainsString('DTSTAMP:', $ics);
+        $this->assertStringContainsString('DTSTART;TZID=Europe/Madrid:20250330T013000', $ics);
+        $this->assertStringContainsString('DTEND;TZID=Europe/Madrid:20250330T033000', $ics);
+        $this->assertStringContainsString('LOCATION:Sala\\, 1\\; Centro\\nPlanta 2', $ics);
+        $this->assertStringNotContainsString('Ana', $ics);
+        $this->assertStringNotContainsString('ical@example.test', $ics);
+        $this->assertStringNotContainsString('notes', strtolower($ics));
+
+        $this->actingAs($this->createCrmUser('admin'));
+        $response = $this->get(route('admin.bookings.calendar-ics', ['booking' => $booking]));
+        $response->assertOk()
+            ->assertHeader('content-type', 'text/calendar; charset=UTF-8')
+            ->assertHeader('content-disposition', 'attachment; filename="aurora-booking-'.$booking->id.'.ics"');
     }
 
     public function test_service_and_status_filters_include_cancelled_only_when_selected(): void

@@ -6,6 +6,7 @@ use App\Filament\Concerns\HandlesBookingValidation;
 use App\Filament\Resources\Bookings\BookingResource;
 use App\Filament\Schemas\BookingCalendarOverride;
 use App\Services\BookingScheduler;
+use App\Services\GoogleCalendarUrl;
 use Carbon\Carbon;
 use Filament\Actions\Action;
 use Filament\Actions\EditAction;
@@ -147,6 +148,22 @@ class ViewBooking extends ViewRecord
                         .'?subject='.rawurlencode($subject)
                         .'&body='.rawurlencode($body);
                 }),
+
+            Action::make('addToGoogleCalendar')
+                ->label('Añadir a Google Calendar')
+                ->icon('heroicon-o-calendar-days')
+                ->authorize(fn (): bool => Gate::allows('view', $this->record))
+                ->visible(fn (): bool => app(GoogleCalendarUrl::class)->supports($this->record))
+                ->url(fn (): ?string => app(GoogleCalendarUrl::class)->for($this->record))
+                ->openUrlInNewTab(),
+
+            Action::make('downloadIcalendar')
+                ->label('Descargar evento (.ics)')
+                ->icon('heroicon-o-arrow-down-tray')
+                ->authorize(fn (): bool => Gate::allows('view', $this->record))
+                ->visible(fn (): bool => app(\App\Services\BookingCalendarEventData::class)->supports($this->record))
+                ->url(fn (): string => route('admin.bookings.calendar-ics', ['booking' => $this->record]))
+                ->openUrlInNewTab(),
 
             EditAction::make()
                 ->disabled(fn () => ! $this->record->canBeEdited())
