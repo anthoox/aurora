@@ -5,6 +5,7 @@ namespace Tests\Feature;
 use App\Models\BookingEmailDelivery;
 use App\Jobs\SendBookingEmailDelivery;
 use App\Mail\BookingConfirmedMail;
+use App\Mail\BookingRescheduledMail;
 use App\Services\BookingEmailDeliveryService;
 use App\Services\BookingScheduler;
 use Illuminate\Support\Facades\Mail;
@@ -19,6 +20,9 @@ class BookingEmailDeliveryTest extends TestCase
     use ConfiguresManualBookingCalendar;
     use CreatesCrmUsers;
     use RefreshDatabase;
+
+    private ?\App\Models\Source $testSource = null;
+    private ?\App\Models\Service $testService = null;
 
     public function test_confirming_creates_one_pending_delivery_and_queues_after_commit(): void
     {
@@ -124,6 +128,103 @@ class BookingEmailDeliveryTest extends TestCase
         $this->assertStringNotContainsString('AÃ±adir', $html);
     }
 
+    public function test_rescheduling_confirmed_booking_creates_snapshot_delivery_once(): void
+    {
+        Queue::fake();
+        $booking = $this->booking();
+        app(BookingScheduler::class)->confirm($booking, $this->bookingActor());
+        $confirmed = $booking->fresh();
+        $before = ['service_id' => $confirmed->service_id, 'source_id' => $confirmed->source_id,
+            'booking_mode' => $confirmed->booking_mode, 'starts_at' => $confirmed->starts_at, 'ends_at' => $confirmed->ends_at];
+        $start = $confirmed->starts_at->copy()->addWeek();
+        app(BookingScheduler::class)->updateManual($confirmed, [
+            'starts_at' => $start, 'ends_at' => $start->copy()->addHour(),
+        ], $this->createCrmUser('admin'), noticeOverrideReason: 'Prueba de reprogramación');
+        $delivery = BookingEmailDelivery::where('event_type', 'booking_rescheduled')->firstOrFail();
+        $this->assertSame('pending', $delivery->status);
+        $this->assertStringContainsString(':rescheduled:', $delivery->event_key);
+        $this->assertArrayNotHasKey('notes', $delivery->payload);
+        $this->assertNotSame($delivery->payload['before'], $delivery->payload['after']);
+        app(BookingEmailDeliveryService::class)->createReschedule($booking->fresh(), $before, (int) ((string) str($delivery->event_key)->afterLast(':')));
+        $this->assertDatabaseCount('booking_email_deliveries', 2);
+    }
+
+    public function test_rescheduled_template_renders_previous_and_updated_schedule(): void
+    {
+        $html = (new BookingRescheduledMail([
+            'reference' => 'RES-TEST',
+            'before' => ['service' => 'Cante', 'date' => '14/12/2026', 'time' => '12:00 - 13:00'],
+            'after' => ['service' => 'Guitarra', 'date' => '21/12/2026', 'time' => '15:00 - 16:00'],
+            'google_calendar_url' => 'https://calendar.google.com/calendar/render?x=1',
+        ]))->render();
+        $this->assertStringContainsString('14/12/2026', $html);
+        $this->assertStringContainsString('21/12/2026', $html);
+        $this->assertStringContainsString('15:00 - 16:00', $html);
+        $this->assertStringContainsString('no se actualiza automáticamente', $html);
+        $this->assertStringNotContainsString('internal_notes', $html);
+    }
+
+    public function test_service_only_change_creates_event_and_one_delivery(): void
+    {
+        Queue::fake();
+        $booking = $this->booking();
+        app(BookingScheduler::class)->confirm($booking, $this->bookingActor());
+        $service = \App\Models\Service::create(['name' => 'Guitarra alternativa']);
+        $this->testSource->services()->attach($service, ['is_active' => true, 'duration_minutes' => 30]);
+        app(BookingScheduler::class)->updateManual($booking->fresh(), ['service_id' => $service->id], $this->createCrmUser('admin'), noticeOverrideReason: 'Cambio autorizado');
+        $this->assertDatabaseHas('booking_events', ['booking_id' => $booking->id, 'type' => 'service_id_changed']);
+        $this->assertSame(2, BookingEmailDelivery::where('booking_id', $booking->id)->count());
+        $this->assertSame('Guitarra alternativa', BookingEmailDelivery::where('event_type', 'booking_rescheduled')->first()->payload['after']['service']);
+    }
+
+    public function test_source_only_change_creates_event_and_one_delivery(): void
+    {
+        Queue::fake();
+        $booking = $this->booking();
+        app(BookingScheduler::class)->confirm($booking, $this->bookingActor());
+        $source = \App\Models\Source::create(['name' => 'Origen alternativo', 'slug' => 'alternativo', 'api_token' => 'token-alternativo', 'is_active' => true]);
+        $this->configureManualBookingCalendar($source);
+        $source->services()->attach($this->testService, ['is_active' => true, 'duration_minutes' => 30]);
+        app(BookingScheduler::class)->updateManual($booking->fresh(), ['source_id' => $source->id], $this->createCrmUser('admin'), noticeOverrideReason: 'Cambio autorizado');
+        $this->assertDatabaseHas('booking_events', ['booking_id' => $booking->id, 'type' => 'source_id_changed']);
+        $this->assertSame(2, BookingEmailDelivery::where('booking_id', $booking->id)->count());
+        $this->assertSame('Origen alternativo', BookingEmailDelivery::where('event_type', 'booking_rescheduled')->first()->payload['after']['source']);
+    }
+
+    public function test_mode_only_change_creates_event_and_one_delivery(): void
+    {
+        Queue::fake();
+        $booking = $this->booking();
+        app(BookingScheduler::class)->confirm($booking, $this->bookingActor());
+        app(BookingScheduler::class)->updateManual($booking->fresh(), ['booking_mode' => 'date_only'], $this->createCrmUser('admin'), noticeOverrideReason: 'Cambio autorizado');
+        $this->assertDatabaseHas('booking_events', ['booking_id' => $booking->id, 'type' => 'booking_mode_changed']);
+        $this->assertSame(2, BookingEmailDelivery::where('booking_id', $booking->id)->count());
+        $this->assertSame('date_only', BookingEmailDelivery::where('event_type', 'booking_rescheduled')->first()->payload['after']['mode']);
+    }
+
+    public function test_combined_changes_create_multiple_events_but_one_reschedule_delivery(): void
+    {
+        Queue::fake();
+        $booking = $this->booking();
+        app(BookingScheduler::class)->confirm($booking, $this->bookingActor());
+        $service = \App\Models\Service::create(['name' => 'Servicio combinado']);
+        $this->testSource->services()->attach($service, ['is_active' => true, 'duration_minutes' => 30]);
+        $start = $booking->starts_at->copy()->addWeek();
+        app(BookingScheduler::class)->updateManual($booking->fresh(), ['service_id' => $service->id, 'starts_at' => $start, 'ends_at' => $start->copy()->addHour()], $this->createCrmUser('admin'), noticeOverrideReason: 'Cambio autorizado');
+        $this->assertDatabaseHas('booking_events', ['booking_id' => $booking->id, 'type' => 'service_id_changed']);
+        $this->assertDatabaseHas('booking_events', ['booking_id' => $booking->id, 'type' => 'date_changed']);
+        $this->assertSame(2, BookingEmailDelivery::where('booking_id', $booking->id)->count());
+    }
+
+    public function test_update_without_relevant_changes_does_not_create_delivery(): void
+    {
+        Queue::fake();
+        $booking = $this->booking();
+        app(BookingScheduler::class)->confirm($booking, $this->bookingActor());
+        $booking->update(['notes' => 'Nota interna']);
+        $this->assertSame(1, BookingEmailDelivery::where('booking_id', $booking->id)->count());
+    }
+
     private function delivery(array $attributes = []): BookingEmailDelivery
     {
         $booking = $this->booking();
@@ -138,10 +239,12 @@ class BookingEmailDeliveryTest extends TestCase
     private function booking(string $status = 'pendiente')
     {
         $customer = \App\Models\Customer::create(['first_name' => 'Ana', 'email' => 'ana@example.com']);
-        $source = \App\Models\Source::create(['name' => 'Web', 'slug' => 'web', 'api_token' => 'token', 'is_active' => true]);
+        $source = \App\Models\Source::create(['name' => 'Web', 'slug' => 'web-'.uniqid(), 'api_token' => 'token-'.uniqid(), 'is_active' => true]);
         $this->configureManualBookingCalendar($source);
         $service = \App\Models\Service::create(['name' => 'Consulta']);
         $source->services()->attach($service, ['is_active' => true, 'duration_minutes' => 30]);
+        $this->testSource = $source;
+        $this->testService = $service;
         return app(BookingScheduler::class)->createManual([
             'customer_id' => $customer->id, 'service_id' => $service->id, 'source_id' => $source->id,
             'booking_mode' => 'time_slots', 'requested_date' => now()->addDay()->toDateString(),

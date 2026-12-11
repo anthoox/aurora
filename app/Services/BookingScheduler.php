@@ -240,7 +240,13 @@ class BookingScheduler
                     throw ValidationException::withMessages(['booking' => 'La reserva ha cambiado. Recarga la página antes de continuar.']);
                 }
             }
+            $wasConfirmed = $locked->getOriginal('status') === 'confirmada';
             $before = $calendarOverrideReason !== null || $noticeOverrideReason !== null ? $this->calendarOverrideSnapshot($locked) : null;
+            $beforeSchedule = [
+                'service_id' => $locked->service_id, 'source_id' => $locked->source_id,
+                'booking_mode' => $locked->booking_mode, 'starts_at' => $locked->starts_at,
+                'ends_at' => $locked->ends_at,
+            ];
             $locked->fill($data);
             $gate->authorize('update', $locked);
             if ($locked->isDirty('customer_id')) {
@@ -269,11 +275,18 @@ class BookingScheduler
             $operation = $locked->isDirty('status')
                 ? ($locked->isDirty(['starts_at', 'ends_at', 'source_id', 'service_id']) ? 'schedule_and_confirm' : 'confirm')
                 : 'reschedule';
-            $wasConfirmed = $locked->getOriginal('status') === 'confirmada';
             $locked->save();
             if (! $wasConfirmed && $locked->status === 'confirmada') {
                 $locked->updateQuietly(['confirmation_cycle' => (int) $locked->confirmation_cycle + 1]);
                 app(BookingEmailDeliveryService::class)->createConfirmation($locked);
+            } elseif ($wasConfirmed && $locked->status === 'confirmada'
+                && $locked->wasChanged(['starts_at', 'ends_at', 'service_id', 'source_id', 'booking_mode'])) {
+                $eventId = (int) $locked->events()->whereIn('type', [
+                    'date_changed', 'service_id_changed', 'source_id_changed', 'booking_mode_changed',
+                ])->latest('id')->value('id');
+                if ($eventId > 0) {
+                    app(BookingEmailDeliveryService::class)->createReschedule($locked, $beforeSchedule, $eventId);
+                }
             }
             if ($noticeOverrideReason !== null) {
                 $this->recordNoticeOverride($locked, $actor, $noticeOverrideReason, $noticeOperation, $noticeViolations, $before);

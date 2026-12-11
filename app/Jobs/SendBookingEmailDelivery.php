@@ -3,6 +3,7 @@
 namespace App\Jobs;
 
 use App\Mail\BookingConfirmedMail;
+use App\Mail\BookingRescheduledMail;
 use App\Models\BookingEmailDelivery;
 use Illuminate\Bus\Queueable;
 use Illuminate\Contracts\Queue\ShouldQueue;
@@ -42,10 +43,12 @@ class SendBookingEmailDelivery implements ShouldQueue
         if (! $delivery) return;
 
         try {
-            if ($delivery->event_type !== 'booking_confirmed') {
-                throw new \RuntimeException('Tipo de entrega no soportado.');
-            }
-            Mail::to($delivery->recipient_email)->send(new BookingConfirmedMail($delivery->payload));
+            $mail = match ($delivery->event_type) {
+                'booking_confirmed' => new BookingConfirmedMail($delivery->payload),
+                'booking_rescheduled' => new BookingRescheduledMail($delivery->payload),
+                default => throw new \RuntimeException('Tipo de entrega no soportado.'),
+            };
+            Mail::to($delivery->recipient_email)->send($mail);
             $delivery->update(['status' => 'sent', 'sent_at' => now(), 'last_error' => null]);
         } catch (Throwable $exception) {
             $delivery->update(['status' => 'pending', 'last_error' => 'Error de entrega ('.class_basename($exception).')']);
