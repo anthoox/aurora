@@ -13,6 +13,23 @@ use Illuminate\Support\Facades\Log;
 
 class BookingEmailDeliveryService
 {
+    public function createCancellation(Booking $booking, array $snapshot, int $eventId): ?BookingEmailDelivery
+    {
+        $booking->loadMissing(['customer', 'publicReferenceRecord']);
+        $email = mb_strtolower(trim((string) $booking->customer?->email), 'UTF-8');
+        if (! filter_var($email, FILTER_VALIDATE_EMAIL) || $booking->status !== 'cancelada') return null;
+        $eventKey = 'booking:'.$booking->getKey().':cancelled:'.$eventId;
+        $payload = [
+            'reference' => $booking->publicReference ?? 'sin referencia',
+            'snapshot' => $this->scheduleSnapshot($snapshot),
+        ];
+        $delivery = BookingEmailDelivery::firstOrCreate(
+            ['event_key' => $eventKey],
+            ['booking_id' => $booking->getKey(), 'event_type' => 'booking_cancelled', 'recipient_email' => $email, 'payload' => $payload, 'status' => 'pending', 'available_at' => now()]
+        );
+        $this->dispatchAfterCommit($delivery);
+        return $delivery;
+    }
     public function createReschedule(Booking $booking, array $before, int $eventId): ?BookingEmailDelivery
     {
         $booking->loadMissing(['customer', 'service', 'publicReferenceRecord']);

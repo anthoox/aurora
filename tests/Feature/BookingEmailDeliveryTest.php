@@ -6,6 +6,7 @@ use App\Models\BookingEmailDelivery;
 use App\Jobs\SendBookingEmailDelivery;
 use App\Mail\BookingConfirmedMail;
 use App\Mail\BookingRescheduledMail;
+use App\Mail\BookingCancelledMail;
 use App\Services\BookingEmailDeliveryService;
 use App\Services\BookingScheduler;
 use Illuminate\Support\Facades\Mail;
@@ -225,6 +226,67 @@ class BookingEmailDeliveryTest extends TestCase
         $this->assertSame(1, BookingEmailDelivery::where('booking_id', $booking->id)->count());
     }
 
+    public function test_confirmed_to_cancelled_creates_event_and_one_delivery(): void
+    {
+        Queue::fake();
+        $booking = $this->booking();
+        app(BookingScheduler::class)->confirm($booking, $this->bookingActor());
+        $admin = $this->createCrmUser('admin');
+        app(BookingScheduler::class)->updateManual($booking->fresh(), ['status' => 'cancelada'], $admin, noticeOverrideReason: 'Cancelación autorizada');
+        $this->assertDatabaseHas('booking_events', ['booking_id' => $booking->id, 'type' => 'status_changed']);
+        $delivery = BookingEmailDelivery::where('event_type', 'booking_cancelled')->firstOrFail();
+        $this->assertStringContainsString(':cancelled:', $delivery->event_key);
+        $this->assertArrayNotHasKey('google_calendar_url', $delivery->payload);
+        $this->assertArrayNotHasKey('notes', $delivery->payload);
+        $this->assertSame('Consulta', $delivery->payload['snapshot']['service']);
+    }
+
+    public function test_cancelled_delivery_is_idempotent_and_pending_cancellation_is_ignored(): void
+    {
+        Queue::fake();
+        $booking = $this->booking();
+        $admin = $this->createCrmUser('admin');
+        app(BookingScheduler::class)->updateManual($booking->fresh(), ['status' => 'cancelada'], $admin);
+        $this->assertDatabaseCount('booking_email_deliveries', 0);
+        $booking = $this->booking();
+        app(BookingScheduler::class)->confirm($booking, $admin);
+        app(BookingScheduler::class)->updateManual($booking->fresh(), ['status' => 'cancelada'], $admin, noticeOverrideReason: 'Cancelación autorizada');
+        $delivery = BookingEmailDelivery::where('event_type', 'booking_cancelled')->firstOrFail();
+        app(BookingEmailDeliveryService::class)->createCancellation($booking->fresh(), [
+            'service_id' => $booking->service_id, 'source_id' => $booking->source_id, 'booking_mode' => $booking->booking_mode,
+            'starts_at' => $booking->starts_at, 'ends_at' => $booking->ends_at,
+        ], (int) ((string) str($delivery->event_key)->afterLast(':')));
+        $this->assertSame(1, BookingEmailDelivery::where('event_type', 'booking_cancelled')->count());
+        $this->assertDatabaseCount('booking_email_deliveries', 2);
+    }
+
+    public function test_cancellation_rollback_leaves_no_delivery(): void
+    {
+        $booking = $this->booking();
+        app(BookingScheduler::class)->confirm($booking, $this->bookingActor());
+        try {
+            \DB::transaction(function () use ($booking): void {
+                $booking->update(['status' => 'cancelada']);
+                throw new \RuntimeException('rollback');
+            });
+        } catch (\RuntimeException) {
+        }
+        $this->assertSame('confirmada', $booking->fresh()->status);
+        $this->assertSame(1, BookingEmailDelivery::where('booking_id', $booking->id)->count());
+    }
+
+    public function test_cancellation_template_contains_only_public_schedule_data(): void
+    {
+        $html = (new BookingCancelledMail(['reference' => 'RES-TEST', 'snapshot' => [
+            'service' => 'Cante', 'date' => '14/12/2026', 'time' => '12:00 - 13:00',
+        ]]))->render();
+        $this->assertStringContainsString('Reserva cancelada', $html);
+        $this->assertStringContainsString('14/12/2026', $html);
+        $this->assertStringContainsString('elimínalo manualmente', $html);
+        $this->assertStringNotContainsString('Google Calendar', $html);
+        $this->assertStringNotContainsString('internal_notes', $html);
+    }
+
     private function delivery(array $attributes = []): BookingEmailDelivery
     {
         $booking = $this->booking();
@@ -238,7 +300,7 @@ class BookingEmailDeliveryTest extends TestCase
 
     private function booking(string $status = 'pendiente')
     {
-        $customer = \App\Models\Customer::create(['first_name' => 'Ana', 'email' => 'ana@example.com']);
+        $customer = \App\Models\Customer::create(['first_name' => 'Ana', 'email' => 'ana-'.uniqid().'@example.com']);
         $source = \App\Models\Source::create(['name' => 'Web', 'slug' => 'web-'.uniqid(), 'api_token' => 'token-'.uniqid(), 'is_active' => true]);
         $this->configureManualBookingCalendar($source);
         $service = \App\Models\Service::create(['name' => 'Consulta']);

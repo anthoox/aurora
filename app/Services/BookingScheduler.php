@@ -287,6 +287,11 @@ class BookingScheduler
                 if ($eventId > 0) {
                     app(BookingEmailDeliveryService::class)->createReschedule($locked, $beforeSchedule, $eventId);
                 }
+            } elseif ($wasConfirmed && $locked->status === 'cancelada') {
+                $eventId = (int) $locked->events()->where('type', 'status_changed')->latest('id')->value('id');
+                if ($eventId > 0) {
+                    app(BookingEmailDeliveryService::class)->createCancellation($locked, $beforeSchedule, $eventId);
+                }
             }
             if ($noticeOverrideReason !== null) {
                 $this->recordNoticeOverride($locked, $actor, $noticeOverrideReason, $noticeOperation, $noticeViolations, $before);
