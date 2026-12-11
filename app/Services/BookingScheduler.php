@@ -204,6 +204,10 @@ class BookingScheduler
             ], $data));
             $this->validateManual($booking, true, $actor, $calendarOverrideReason);
             $booking->save();
+            if ($booking->status === 'confirmada') {
+                $booking->updateQuietly(['confirmation_cycle' => max(1, (int) $booking->confirmation_cycle)]);
+                app(BookingEmailDeliveryService::class)->createConfirmation($booking);
+            }
             if ($calendarOverrideReason !== null) {
                 $this->recordCalendarOverride($booking, $actor, $calendarOverrideReason,
                     $booking->interaction_id ? 'create_from_interaction' : 'create', null);
@@ -265,7 +269,12 @@ class BookingScheduler
             $operation = $locked->isDirty('status')
                 ? ($locked->isDirty(['starts_at', 'ends_at', 'source_id', 'service_id']) ? 'schedule_and_confirm' : 'confirm')
                 : 'reschedule';
+            $wasConfirmed = $locked->getOriginal('status') === 'confirmada';
             $locked->save();
+            if (! $wasConfirmed && $locked->status === 'confirmada') {
+                $locked->updateQuietly(['confirmation_cycle' => (int) $locked->confirmation_cycle + 1]);
+                app(BookingEmailDeliveryService::class)->createConfirmation($locked);
+            }
             if ($noticeOverrideReason !== null) {
                 $this->recordNoticeOverride($locked, $actor, $noticeOverrideReason, $noticeOperation, $noticeViolations, $before);
             }

@@ -24,6 +24,7 @@ class Booking extends Model
         'starts_at',
         'ends_at',
         'status',
+        'confirmation_cycle',
         'notes',
         'customer_message',
         'custom_fields',
@@ -41,6 +42,7 @@ class Booking extends Model
         'ends_at' => 'datetime',
         'google_synced_at' => 'datetime',
         'participants_count' => 'integer',
+        'confirmation_cycle' => 'integer',
     ];
 
     public function customer()

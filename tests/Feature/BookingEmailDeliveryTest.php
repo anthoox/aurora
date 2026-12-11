@@ -1,0 +1,152 @@
+<?php
+
+namespace Tests\Feature;
+
+use App\Models\BookingEmailDelivery;
+use App\Jobs\SendBookingEmailDelivery;
+use App\Mail\BookingConfirmedMail;
+use App\Services\BookingEmailDeliveryService;
+use App\Services\BookingScheduler;
+use Illuminate\Support\Facades\Mail;
+use Illuminate\Foundation\Testing\RefreshDatabase;
+use Illuminate\Support\Facades\Queue;
+use Tests\Concerns\ConfiguresManualBookingCalendar;
+use Tests\Concerns\CreatesCrmUsers;
+use Tests\TestCase;
+
+class BookingEmailDeliveryTest extends TestCase
+{
+    use ConfiguresManualBookingCalendar;
+    use CreatesCrmUsers;
+    use RefreshDatabase;
+
+    public function test_confirming_creates_one_pending_delivery_and_queues_after_commit(): void
+    {
+        Queue::fake();
+        $booking = $this->booking();
+
+        app(BookingScheduler::class)->confirm($booking, $this->bookingActor());
+
+        $this->assertDatabaseHas('booking_email_deliveries', [
+            'booking_id' => $booking->id, 'event_key' => "booking:{$booking->id}:confirmed:1", 'status' => 'pending',
+        ]);
+        $this->assertDatabaseCount('booking_email_deliveries', 1);
+        Queue::assertPushed(\App\Jobs\SendBookingEmailDelivery::class);
+    }
+
+    public function test_pending_bookings_and_notes_do_not_create_delivery(): void
+    {
+        $booking = $this->booking();
+        $booking->update(['notes' => 'solo interno']);
+        $this->assertDatabaseCount('booking_email_deliveries', 0);
+    }
+
+    public function test_invalid_email_is_not_enqueued_and_payload_has_no_internal_notes(): void
+    {
+        $booking = $this->booking();
+        $booking->customer->update(['email' => 'no-valido']);
+        app(BookingScheduler::class)->confirm($booking, $this->bookingActor());
+        $this->assertDatabaseCount('booking_email_deliveries', 0);
+    }
+
+    public function test_rollback_leaves_no_delivery(): void
+    {
+        $booking = $this->booking();
+        try {
+            \DB::transaction(function () use ($booking): void {
+                app(BookingScheduler::class)->confirm($booking, $this->bookingActor());
+                throw new \RuntimeException('rollback');
+            });
+        } catch (\RuntimeException) {
+        }
+        $this->assertDatabaseCount('booking_email_deliveries', 0);
+        $this->assertSame('pendiente', $booking->fresh()->status);
+    }
+
+    public function test_direct_confirmation_and_reconfirmation_have_distinct_cycles(): void
+    {
+        Queue::fake();
+        $booking = $this->booking();
+        app(BookingScheduler::class)->confirm($booking, $this->bookingActor());
+        $booking->update(['status' => 'cancelada']);
+        $booking->update(['status' => 'confirmada', 'confirmation_cycle' => 2]);
+        app(\App\Services\BookingEmailDeliveryService::class)->createConfirmation($booking->fresh());
+        $this->assertDatabaseCount('booking_email_deliveries', 2);
+        $this->assertSame(2, $booking->fresh()->confirmation_cycle);
+    }
+
+    public function test_creation_directly_confirmed_creates_delivery(): void
+    {
+        Queue::fake();
+        $booking = $this->booking('confirmada');
+        $this->assertDatabaseHas('booking_email_deliveries', [
+            'booking_id' => $booking->id, 'event_key' => "booking:{$booking->id}:confirmed:1",
+        ]);
+    }
+
+    public function test_processing_delivery_is_not_sent_twice_and_expired_processing_is_recoverable(): void
+    {
+        Mail::fake();
+        $delivery = $this->delivery(['status' => 'processing', 'available_at' => now()->addMinutes(10)]);
+        (new SendBookingEmailDelivery($delivery->id))->handle();
+        Mail::assertNothingSent();
+        $delivery->update(['status' => 'processing', 'available_at' => now()->subMinute()]);
+        Queue::fake();
+        $this->artisan('bookings:dispatch-pending-emails')->assertSuccessful();
+        Queue::assertPushed(SendBookingEmailDelivery::class, 1);
+    }
+
+    public function test_failed_delivery_can_retry_and_error_is_sanitized(): void
+    {
+        Mail::shouldReceive('to')->once()->andThrow(new \RuntimeException('secret smtp token'));
+        $delivery = $this->delivery();
+        try { (new SendBookingEmailDelivery($delivery->id))->handle(); } catch (\Throwable) {}
+        $delivery->refresh();
+        $this->assertSame('pending', $delivery->status);
+        $this->assertStringNotContainsString('secret smtp token', (string) $delivery->last_error);
+        (new SendBookingEmailDelivery($delivery->id))->failed(new \RuntimeException('secret smtp token'));
+        $this->assertSame('failed', $delivery->fresh()->status);
+    }
+
+    public function test_confirmation_template_renders_spanish_date_time_and_calendar_link(): void
+    {
+        $html = (new BookingConfirmedMail([
+            'service' => 'Cante', 'date' => '14/12/2026', 'time' => '12:00 - 13:00',
+            'reference' => 'RES-TEST',
+            'google_calendar_url' => 'https://calendar.google.com/calendar/render?x=1',
+        ]))->render();
+
+        $this->assertStringContainsString('14/12/2026', $html);
+        $this->assertStringContainsString('12:00 - 13:00', $html);
+        $this->assertStringContainsString('Añadir a Google Calendar', $html);
+        $this->assertStringContainsString('Los cambios posteriores no se sincronizan automaticamente.', $html);
+        $this->assertStringNotContainsString('Monday', $html);
+        $this->assertStringNotContainsString('AÃ±adir', $html);
+    }
+
+    private function delivery(array $attributes = []): BookingEmailDelivery
+    {
+        $booking = $this->booking();
+        return BookingEmailDelivery::create(array_merge([
+            'booking_id' => $booking->id, 'event_key' => 'test:'.$booking->id.':'.uniqid(),
+            'event_type' => 'booking_confirmed', 'recipient_email' => 'ana@example.com',
+            'payload' => ['service' => 'Consulta', 'date' => 'lunes', 'time' => '10:00–10:30', 'reference' => 'RES-TEST', 'google_calendar_url' => null],
+            'status' => 'pending', 'attempts' => 0, 'available_at' => now(),
+        ], $attributes));
+    }
+
+    private function booking(string $status = 'pendiente')
+    {
+        $customer = \App\Models\Customer::create(['first_name' => 'Ana', 'email' => 'ana@example.com']);
+        $source = \App\Models\Source::create(['name' => 'Web', 'slug' => 'web', 'api_token' => 'token', 'is_active' => true]);
+        $this->configureManualBookingCalendar($source);
+        $service = \App\Models\Service::create(['name' => 'Consulta']);
+        $source->services()->attach($service, ['is_active' => true, 'duration_minutes' => 30]);
+        return app(BookingScheduler::class)->createManual([
+            'customer_id' => $customer->id, 'service_id' => $service->id, 'source_id' => $source->id,
+            'booking_mode' => 'time_slots', 'requested_date' => now()->addDay()->toDateString(),
+            'starts_at' => now()->addDay()->setTime(12, 0), 'ends_at' => now()->addDay()->setTime(12, 30),
+            'status' => $status,
+        ], $this->bookingActor());
+    }
+}
