@@ -20,6 +20,8 @@ class SendBookingEmailDelivery implements ShouldQueue
 {
     use Dispatchable, InteractsWithQueue, Queueable, SerializesModels;
 
+    public const MAX_ATTEMPTS = 3;
+
     public int $tries = 3;
 
     public function __construct(public readonly int $deliveryId)
@@ -34,6 +36,7 @@ class SendBookingEmailDelivery implements ShouldQueue
         $delivery = DB::transaction(function (): ?BookingEmailDelivery {
             $locked = BookingEmailDelivery::query()->lockForUpdate()->find($this->deliveryId);
             if (! $locked || $locked->status === 'sent') return null;
+            if ($locked->attempts >= self::MAX_ATTEMPTS) return null;
             if ($locked->status === 'processing' && $locked->available_at?->isFuture()) return null;
             $locked->update([
                 'status' => 'processing', 'attempts' => $locked->attempts + 1,

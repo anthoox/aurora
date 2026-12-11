@@ -101,6 +101,41 @@ class BookingEmailDeliveryTest extends TestCase
         Queue::assertPushed(SendBookingEmailDelivery::class, 1);
     }
 
+    public function test_recovery_does_not_requeue_delivery_after_attempt_limit(): void
+    {
+        Queue::fake();
+        $this->delivery(['status' => 'failed', 'attempts' => 3, 'available_at' => now()->subMinute()]);
+
+        $this->artisan('bookings:dispatch-pending-emails')->assertSuccessful();
+
+        Queue::assertNothingPushed();
+    }
+
+    public function test_duplicate_job_cannot_send_after_persistent_attempt_limit(): void
+    {
+        Mail::fake();
+        $delivery = $this->delivery(['attempts' => SendBookingEmailDelivery::MAX_ATTEMPTS]);
+
+        (new SendBookingEmailDelivery($delivery->id))->handle();
+
+        Mail::assertNothingSent();
+        $this->assertSame(SendBookingEmailDelivery::MAX_ATTEMPTS, $delivery->fresh()->attempts);
+    }
+
+    public function test_diagnostic_command_reports_safe_operational_counts_only(): void
+    {
+        $delivery = $this->delivery(['status' => 'pending']);
+        $delivery->update(['recipient_email' => 'private@example.com', 'payload' => ['secret' => 'hidden']]);
+
+        $this->artisan('bookings:diagnose-emails')
+            ->assertSuccessful()
+            ->expectsOutputToContain('Entregas pendientes')
+            ->expectsOutputToContain('Trabajos pendientes en cola')
+            ->expectsOutputToContain('no se muestran destinatarios ni payloads')
+            ->doesntExpectOutputToContain('private@example.com')
+            ->doesntExpectOutputToContain('hidden');
+    }
+
     public function test_failed_delivery_can_retry_and_error_is_sanitized(): void
     {
         Mail::shouldReceive('to')->once()->andThrow(new \RuntimeException('secret smtp token'));
